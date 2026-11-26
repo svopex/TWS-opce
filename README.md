@@ -25,6 +25,14 @@ run.bat
 ```
 
 Přepínače se skriptu předávají beze změny, například `./run.sh --no-connect`.
+`./run.sh --install-only` jen připraví prostředí a aplikaci nespustí. Nekompletní
+`.venv` (bez `pip`) skript založí znovu a závislosti doinstaluje i po změně
+`requirements.txt` nebo po nedokončené instalaci. Interpret lze zvolit proměnnou
+`PYTHON`, např. `PYTHON=python3.12 ./run.sh`.
+
+Na Linuxu (Debian / Ubuntu) to celé udělá `./install-linux.sh`: chybějící Python 3
+nebo balíček `python3.X-venv` doinstaluje přes `apt` (vyžaduje `sudo`) a pak spustí
+`./run.sh --install-only`. `./install-linux.sh --force` prostředí založí od nuly.
 
 Rozhraní pak běží na <http://127.0.0.1:8080>.
 
@@ -1488,6 +1496,7 @@ repozitáře vzorový soubor se zadáním dne `2026-08-25.yaml`.
 
 ```
 run.sh, run.bat          spuštění na macOS/Linuxu, resp. Windows
+install-linux.sh         instalace na Linuxu
 main.py                  spuštění aplikace
 requirements.txt         závislosti (ib_async, nicegui, PyYAML)
 config.example.yaml      komentovaná šablona konfigurace
