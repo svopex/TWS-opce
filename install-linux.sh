@@ -26,8 +26,11 @@ if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
 elif ! "$PYTHON_BIN" -c 'import venv, ensurepip' >/dev/null 2>&1; then
     apt_install "python$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])')-venv"
 fi
+echo "==> Python: $("$PYTHON_BIN" --version) ($(command -v "$PYTHON_BIN")), podpora venv v pořádku"
 
 # --force: prostředí vždy vytvořit od nuly
 [ "${1:-}" = "--force" ] && rm -rf .venv
 
-exec ./run.sh --install-only
+echo "==> Kontroluji virtuální prostředí a závislosti"
+./run.sh --install-only
+echo "==> Hotovo, prostředí je připravené. Aplikaci spustíš příkazem: ./run.sh"
