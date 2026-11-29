@@ -168,12 +168,11 @@ def fmt(value: float | None, digits: int = 2, suffix: str = "") -> str:
     return f"{cislo_text(value, digits)}{suffix}"
 
 
-# Popis souboru, který v daný den obchodování zakazuje (Options -> trading:
-# disabled) - sdílí ho popisek nad tabulkou i hlášky o načtení
-ZAKAZ_OBCHODOVANI = (
-    f"soubor zakazuje obchodování ({importer.OPTIONS_KEY} → "
-    f"{importer.OPTION_TRADING}: {importer.TRADING_DISABLED})"
-)
+# Zápis volby, která v daný den obchodování zakazuje (Options -> trading:
+# disabled), a popis takového souboru - sdílí ho popisek nad tabulkou
+# i hlášky o načtení
+VOLBA_ZAKAZU = f"{importer.OPTIONS_KEY} → {importer.OPTION_TRADING}: {importer.TRADING_DISABLED}"
+ZAKAZ_OBCHODOVANI = f"soubor zakazuje obchodování ({VOLBA_ZAKAZU})"
 
 
 @dataclass
@@ -1787,6 +1786,14 @@ class ImportDialog:
             "Pozice zkontrolujte a zadejte ručně."
         )
 
+    def _bezna_hlaska(self, zprava: str) -> None:
+        """
+        Zpráva o samočinném běhu, která není chybou (den bez obchodování):
+        zapíše se do průběhu a ukáže běžnou hláškou, která sama zmizí.
+        """
+        self.engine.log_event(zprava)
+        self._oznam(zprava, type="info")
+
     def _trvala_hlaska(self, zprava: str, do_prubehu: bool = True) -> None:
         """
         Závažná zpráva: v oknech zůstane, dokud ji obchodník nepotvrdí -
@@ -1843,18 +1850,21 @@ class ImportDialog:
         Okamžik příštího načtení v čase burzy a sekundy do něj; None, když
         je načítání vypnuté.
 
-        Je to čas import.auto_load_time nejbližšího obchodního dne, který
-        leží za posledním načtením - i dnešek, jehož čas už minul: sekundy
-        pak vyjdou nekladné a načtení čeká jen na průchod obnovou.
+        Je to čas import.auto_load_time nejbližšího dne, který leží za
+        posledním načtením - i dnešek, jehož čas už minul: sekundy pak
+        vyjdou nekladné a načtení čeká jen na průchod obnovou. Načítá se
+        každý den včetně víkendu; zda se obchoduje, určuje soubor dne
+        (Options -> trading) a den bez souboru se vynechá.
         """
         if not self.nacitani_aktivni:
             return None
         ted = self._ted()
         cas = self.cfg.import_.auto_load_time
-        okamzik = self.engine.trading_day_time(ted, cas)
-        # Dnešní čas, který už je za posledním načtením, se neopakuje
+        okamzik = self.engine.exchange_time(ted, cas)
+        # Dnešní čas, který už je za posledním načtením, se neopakuje.
+        # Přičtení dne běží v nástěnném čase burzy, změna času ho neposune
         if self.nacitani_posledni is not None and okamzik <= self.nacitani_posledni:
-            okamzik = self.engine.trading_day_time(ted, cas, skip_today=True)
+            okamzik += timedelta(days=1)
         # Rozdíl přes timestamp počítá skutečné sekundy i přes změnu času
         return okamzik, okamzik.timestamp() - ted.timestamp()
 
@@ -1948,10 +1958,12 @@ class ImportDialog:
     def _nacti_podle_konfigurace(self) -> None:
         """
         Načte dnešní soubor podle konfigurace a zapne naplánované zadání po
-        otevření trhu. Pokus se poznamená předem, takže selhání (chybějící
-        či vadný soubor) se ohlásí jednou a týž nastavený čas se neopakuje.
+        otevření trhu. Pokus se poznamená předem, takže selhání (vadný
+        soubor) se ohlásí jednou a týž nastavený čas se neopakuje.
+        Chybějící soubor znamená den bez obchodování a tiše se vynechá.
         Soubor, který obchodování zakazuje (Options -> trading: disabled),
-        plán nezapne.
+        plán nezapne; soubor, který ho povoluje v den, kdy burza neotvírá
+        (víkend), se nenačte vůbec.
         """
         self.nacitani_posledni = ted = self._ted()
         cesta = self._soubor_dne(ted)
@@ -1963,23 +1975,36 @@ class ImportDialog:
                 "po otevření trhu už minul. Pozice zadejte ručně."
             )
             return
-        # Chybějící soubor, špatné kódování (UnicodeDecodeError je
-        # ValueError) i vadný YAML se hlásí stejně
+        # Bez souboru se ten den neobchoduje - nejde o chybu, takže stačí
+        # záznam v průběhu a běžná hláška. Ostatní potíže se souborem
+        # (práva, špatné kódování - UnicodeDecodeError je ValueError -
+        # i vadný YAML) jsou chyba a hlásí se trvale
         try:
             vysledek = importer.parse_positions(cesta.read_text("utf-8"))
+        except FileNotFoundError:
+            self._bezna_hlaska(f"Soubor {cesta} podle konfigurace neexistuje - den se vynechává.")
+            return
         except (OSError, ValueError) as exc:
             self._trvala_hlaska(f"Soubor {cesta} se podle konfigurace nepodařilo načíst: {exc}")
+            return
+        # Obchodování povolené v den, kdy burza neotvírá, by plán zadal až
+        # s dalším otevřením - tedy pozice jiného dne. Tabulka zůstane, jak
+        # byla, aby se pozice nedaly zadat ani ručně
+        if vysledek.trading_enabled and not self.engine.is_trading_day(ted):
+            self._trvala_hlaska(
+                f"Soubor {cesta} povoluje obchodování, ale burza dnes neotvírá "
+                "(víkend) - soubor se nenačetl a zadání po otevření trhu se "
+                f"nezapnulo. Zakažte v něm obchodování ({VOLBA_ZAKAZU})."
+            )
             return
         self._nacti_pozice(vysledek, cesta.name)
         # Den bez obchodování určil soubor - nejde o chybu, takže stačí
         # záznam v průběhu a běžná hláška místo trvalé
         if not vysledek.trading_enabled:
-            zprava = (
+            self._bezna_hlaska(
                 f"Načten soubor {cesta} podle konfigurace - {ZAKAZ_OBCHODOVANI}, "
                 "zadání po otevření trhu se nezapnulo."
             )
-            self.engine.log_event(zprava)
-            self._oznam(zprava, type="info")
             return
         duvod = self._zapni_plan()
         if duvod:
@@ -2303,8 +2328,8 @@ class PohledImportu:
                     "přepočtu teprve nastane."
                 )
                 stav.plan_button.pripoj(plan_button)
-                # Načítání podle konfigurace: každý obchodní den v nastavený
-                # čas se načte soubor dne a hned se zapne Zadat po otevření trhu
+                # Načítání podle konfigurace: každý den v nastavený čas se
+                # načte soubor dne a hned se zapne Zadat po otevření trhu
                 imp = stav.cfg.import_
                 nacitani_button = (
                     ui.button(POPIS_NACITANI_VYPNUTO, on_click=stav._prepni_nacitani)
@@ -2312,10 +2337,11 @@ class PohledImportu:
                     .classes("tlacitko-import-akce tlacitko-nacitani")
                 )
                 nacitani_button.tooltip(
-                    f"Zapne denní načítání: každý obchodní den (po-pá) v "
+                    f"Zapne denní načítání: každý den v "
                     f"{imp.auto_load_time} čas burzy ({stav.cfg.trading.exchange_timezone}) "
                     f"se načte soubor {Path(imp.auto_load_dir) / 'RRRRMMDD.yaml'} "
                     "s dnešním datem a hned se zapne Zadat po otevření trhu. "
+                    "Den bez souboru nebo se zákazem obchodování se vynechá. "
                     "Běží i se zavřeným prohlížečem, dokud ho opětovný stisk "
                     "nevypne. Nastavuje import.auto_load_time a import.auto_load_dir."
                 )

@@ -1665,6 +1665,21 @@ class TestNacitaniPodleKonfigurace(unittest.TestCase):
         """Všechny zápisy průběhu enginu v jednom textu."""
         return " | ".join(zprava for _, zprava in self.dialog.engine.events)
 
+    def hlaska_trvala(self) -> bool:
+        """Poslední hláška zůstává v okně, dokud ji obchodník nepotvrdí."""
+        return self.dialog._oznam.call_args.kwargs.get("timeout") == 0
+
+    def nacti_v_case(self, den: datetime | None = None) -> None:
+        """
+        Zapne načítání v 9:00 daného dne (bez něj v self.ted), posune čas
+        na nastavený čas načtení 9:15 a nechá proběhnout obnovu.
+        """
+        if den is not None:
+            self.ted = den.replace(hour=9, minute=0)
+        self.dialog._prepni_nacitani()
+        self.ted = self.ted.replace(minute=15)
+        self.dialog.refresh()
+
     def test_v_nastaveny_cas_nacte_soubor_a_zapne_plan(self):
         self.dialog._prepni_nacitani()
         self.dialog.refresh()
@@ -1684,9 +1699,7 @@ class TestNacitaniPodleKonfigurace(unittest.TestCase):
         self.assertIn("20261022.yaml", self.dialog.nacitani_popis())
 
     def test_tyz_cas_se_nenacita_podruhe(self):
-        self.dialog._prepni_nacitani()
-        self.ted = self.ted.replace(minute=15)
-        self.dialog.refresh()
+        self.nacti_v_case()
         nacteno = self.ted
         with mock.patch.object(ImportDialog, "_nacti_pozice") as nacteni:
             self.ted = self.ted.replace(minute=20)
@@ -1700,9 +1713,7 @@ class TestNacitaniPodleKonfigurace(unittest.TestCase):
         self.assertEqual(obnoveny.nacitani_posledni, nacteno)
 
     def test_opetovne_zapnuti_nacte_znovu(self):
-        self.dialog._prepni_nacitani()
-        self.ted = self.ted.replace(minute=15)
-        self.dialog.refresh()
+        self.nacti_v_case()
         # Vypnutí a zapnutí načte dnešní soubor podruhé - hned, protože
         # čas načtení už minul
         self.ted = self.ted.replace(minute=20)
@@ -1733,17 +1744,56 @@ class TestNacitaniPodleKonfigurace(unittest.TestCase):
         self.assertEqual(len(self.dialog.radky), 2)
         self.assertTrue(self.dialog.plan_aktivni)
 
-    def test_zapnuti_po_okamziku_zadani_ceka_na_dalsi_obchodni_den(self):
-        # Pátek po otevření trhu: dnešní soubor už zadat nejde a víkend se
-        # přeskakuje, další načtení je v pondělí
+    def test_zapnuti_po_okamziku_zadani_ceka_na_dalsi_den(self):
+        # Pátek po otevření trhu: dnešní soubor už zadat nejde, další
+        # načtení je hned v sobotu - víkend se nepřeskakuje
         self.ted = datetime(2026, 10, 23, 10, 0, tzinfo=BURZA)
         self.dialog._prepni_nacitani()
         self.dialog.refresh()
         self.assertEqual(self.dialog.radky, [])
-        self.assertEqual(
-            self.dialog.nacitani_popis(), "Načtení 20261026.yaml za 2 d 23:15:00"
-        )
+        self.assertEqual(self.dialog.nacitani_popis(), "Načtení 20261024.yaml za 23:15:00")
         self.assertEqual(self.udalosti(), "")
+
+    def test_vikend_bez_souboru_se_vynecha(self):
+        # Sobota: soubor dne chybí - den se vynechá bez trvalé hlášky
+        # a další načtení je v neděli
+        self.nacti_v_case(datetime(2026, 10, 24, tzinfo=BURZA))
+        self.assertEqual(self.dialog.radky, [])
+        self.assertFalse(self.dialog.plan_aktivni)
+        self.assertIn("den se vynechává", self.udalosti())
+        self.assertFalse(self.hlaska_trvala())
+        self.assertIn("20261025.yaml", self.dialog.nacitani_popis())
+
+    def test_vikend_se_zakazem_obchodovani_soubor_nacte(self):
+        (self.adresar / "20261024.yaml").write_text(ZAKAZ, "utf-8")
+        self.nacti_v_case(datetime(2026, 10, 24, tzinfo=BURZA))
+        self.assertEqual(self.dialog.nazev_souboru, "20261024.yaml")
+        self.assertFalse(self.dialog.plan_aktivni)
+        self.assertIn("zakazuje obchodování", self.udalosti())
+        self.assertFalse(self.hlaska_trvala())
+
+    def test_vikend_s_povolenym_obchodovanim_se_nenacte(self):
+        # Sobotní soubor obchodování povoluje - plán by jeho pozice zadal
+        # až s pondělním otevřením, takže se soubor nenačte vůbec
+        (self.adresar / "20261024.yaml").write_text(SOUBOR, "utf-8")
+        self.nacti_v_case(datetime(2026, 10, 24, tzinfo=BURZA))
+        self.assertEqual(self.dialog.radky, [])
+        self.assertFalse(self.dialog.plan_aktivni)
+        self.assertIn("burza dnes neotvírá", self.udalosti())
+        self.assertTrue(self.hlaska_trvala())
+        # Pokus se neopakuje, další načtení je v neděli
+        self.assertIn("20261025.yaml", self.dialog.nacitani_popis())
+
+    def test_po_vikendu_nacte_pondelni_soubor(self):
+        # Načítání zapnuté přes víkend: v pondělí se načte pondělní soubor
+        # a zapne plán jako v kterýkoli jiný obchodní den
+        (self.adresar / "20261026.yaml").write_text(SOUBOR, "utf-8")
+        self.dialog.nacitani_aktivni = True
+        self.dialog.nacitani_posledni = datetime(2026, 10, 25, 9, 15, tzinfo=BURZA)
+        self.ted = datetime(2026, 10, 26, 9, 15, tzinfo=BURZA)
+        self.dialog.refresh()
+        self.assertEqual(self.dialog.nazev_souboru, "20261026.yaml")
+        self.assertTrue(self.dialog.plan_aktivni)
 
     def test_propasnuty_okamzik_zadani_se_ohlasi(self):
         # Aplikace přes okamžik zadání neběžela - soubor se nenačte a plán
@@ -1759,24 +1809,28 @@ class TestNacitaniPodleKonfigurace(unittest.TestCase):
         self.assertEqual(self.dialog.nacitani_posledni, self.ted)
         self.assertIn("20261022.yaml", self.dialog.nacitani_popis())
 
-    def test_chybejici_soubor_se_ohlasi_trvale_a_neopakuje(self):
+    def test_chybejici_soubor_den_vynecha_a_neopakuje(self):
         (self.adresar / "20261021.yaml").unlink()
-        self.dialog._prepni_nacitani()
-        self.ted = self.ted.replace(minute=15)
-        self.dialog.refresh()
+        self.nacti_v_case()
+        self.assertFalse(self.dialog.plan_aktivni)
+        self.assertIn("den se vynechává", self.udalosti())
+        # Den bez souboru není chyba, hláška proto nezůstává trvale
+        self.assertFalse(self.hlaska_trvala())
+        # Další pokus až příští den
+        self.assertIn("20261022.yaml", self.dialog.nacitani_popis())
+
+    def test_vadny_soubor_se_ohlasi_trvale(self):
+        (self.adresar / "20261021.yaml").write_text("- : [", "utf-8")
+        self.nacti_v_case()
         self.assertFalse(self.dialog.plan_aktivni)
         self.assertIn("nepodařilo načíst", self.udalosti())
-        self.assertEqual(self.dialog._oznam.call_args.kwargs.get("timeout"), 0)
-        # Další pokus až příští obchodní den
-        self.assertIn("20261022.yaml", self.dialog.nacitani_popis())
+        self.assertTrue(self.hlaska_trvala())
 
     def test_soubor_se_zakazem_obchodovani_plan_nezapne(self):
         (self.adresar / "20261021.yaml").write_text(
             ZAKAZ + SOUBOR, "utf-8"
         )
-        self.dialog._prepni_nacitani()
-        self.ted = self.ted.replace(minute=15)
-        self.dialog.refresh()
+        self.nacti_v_case()
         # Pozice se do tabulky nedostanou - nejde nic zadat ani naplánovat
         self.assertEqual(self.dialog.radky, [])
         self.assertFalse(self.dialog.plan_aktivni)
@@ -1785,14 +1839,12 @@ class TestNacitaniPodleKonfigurace(unittest.TestCase):
         self.assertIn("zakazuje obchodování", self.dialog.soubor_label.text)
         self.assertIn("zakazuje obchodování", self.udalosti())
         # Den bez obchodování není chyba, hláška proto nezůstává trvale
-        self.assertNotEqual(self.dialog._oznam.call_args.kwargs.get("timeout"), 0)
+        self.assertFalse(self.hlaska_trvala())
         # Další načtení je zítra jako po každém jiném souboru
         self.assertIn("20261022.yaml", self.dialog.nacitani_popis())
 
     def test_zakaz_obchodovani_zrusi_drive_zapnuty_plan(self):
-        self.dialog._prepni_nacitani()
-        self.ted = self.ted.replace(minute=15)
-        self.dialog.refresh()
+        self.nacti_v_case()
         self.assertTrue(self.dialog.plan_aktivni)
         # Ručně vybraný soubor téhož dne obchodování zakazuje
         self.dialog._nacti_pozice(

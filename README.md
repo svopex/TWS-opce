@@ -1280,7 +1280,7 @@ ručně. Stejně tak se neopakuje plán, který restart přerušil uprostřed
 zadávání — část pozic už může být v trhu.
 
 Tlačítko **Načíst podle konfigurace** vedle *Zadat po otevření trhu* celé
-zadání zautomatizuje. Zapne denní načítání: každý obchodní den (po–pá; se
+zadání zautomatizuje. Zapne denní načítání: každý den včetně víkendu (se
 `Options` → `trading: disabled` se soubor načte, ale plán se nezapne, viz
 výše) v čase `import.auto_load_time` (výchozí 9:15 v časové zóně
 burzy `trading.exchange_timezone`) se načte soubor
@@ -1291,10 +1291,16 @@ sám. Zapnuté tlačítko pulzuje stejně jako *Zadat po otevření trhu* a ukaz
 odpočet do příštího načtení, totéž hlásí
 hlavička stránky; vypne ho opětovný stisk. Je-li při zapnutí dnešní čas
 načtení pryč, ale okamžik zadání po otevření ještě nenastal, soubor se načte
-hned, jinak se začne dalším obchodním dnem. Chybějící či vadný soubor,
-propásnutý okamžik zadání (aplikace v tu dobu neběžela) i nezapnutý plán se
-zapíší do *Průběhu* a ohlásí hláškou, která sama nezmizí; další pokus přijde
-až další obchodní den. Zapnuté načítání i okamžik posledního načtení se
+hned, jinak se začne dalším dnem. Zda se v daný den obchoduje, určuje jen
+soubor dne — aplikace víkendy při načítání nepřeskakuje. Chybějící soubor
+znamená den bez obchodování: zapíše se do *Průběhu*, ohlásí běžnou hláškou
+a den se vynechá. Soubor, který obchodování povoluje v den, kdy burza
+neotvírá (víkend), se nenačte vůbec — plán by jinak zadal jeho pozice až
+s pondělním otevřením. Svátky aplikace nezná, ty musí soubor zakázat sám.
+Vadný soubor, víkendový soubor s povoleným obchodováním, propásnutý
+okamžik zadání (aplikace v tu dobu neběžela) i nezapnutý plán se zapíší do
+*Průběhu* a ohlásí hláškou, která sama nezmizí; další pokus přijde až
+další den. Zapnuté načítání i okamžik posledního načtení se
 ukládají se stavem dialogu, takže je restart vrátí a pro týž nastavený čas
 soubor podruhé nenačte. Znovu ho ale načte opětovné zapnutí tlačítka (je-li
 čas načtení pryč, hned) i čas v konfiguraci posunutý za dnešní načtení.

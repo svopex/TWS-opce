@@ -3576,11 +3576,11 @@ class FlowEngine:
         otevreni = self._exchange_open(ted)
 
         # V obchodní den před otevřením stačí odpočet do dnešní seance
-        if ted.weekday() < 5 and ted < otevreni:
+        if self.is_trading_day(ted) and ted < otevreni:
             return (otevreni - ted).total_seconds()
 
         # Uvnitř dnešní seance se odpočet nezobrazuje
-        if ted.weekday() < 5 and ted < self._exchange_close(ted):
+        if self.is_trading_day(ted) and ted < self._exchange_close(ted):
             return None
 
         # Po zavření a o víkendu se hledá nejbližší další obchodní den
@@ -3588,6 +3588,26 @@ class FlowEngine:
         # Rozdíl přes timestamp počítá skutečně uplynulé sekundy i tehdy,
         # když mezi dneškem a cílem přeskočí hodina letního času
         return cil.timestamp() - ted.timestamp()
+
+    def exchange_time(self, ted: datetime, cas: str) -> datetime:
+        """
+        Dnešní okamžik daný časem HH:MM (zóna burzy) bez ohledu na to, zda
+        je obchodní den - i tehdy, když už minul.
+
+        ted - aktuální čas burzy
+        cas - čas HH:MM z konfigurace
+        """
+        return self._exchange_time(ted, cas)
+
+    @staticmethod
+    def is_trading_day(ted: datetime) -> bool:
+        """
+        True v obchodní den burzy (po-pá). Jediné místo, kde se obchodní
+        den určuje; svátky a zkrácené obchodní dny aplikace nezná.
+
+        ted - čas v časové zóně burzy
+        """
+        return ted.weekday() < 5
 
     def trading_day_time(self, ted: datetime, cas: str, skip_today: bool = False) -> datetime:
         """
@@ -3604,7 +3624,7 @@ class FlowEngine:
             cil += timedelta(days=1)
         # Přičítání dnů běží v nástěnném čase burzy, takže přechod mezi
         # letním a zimním časem hodinu neposune
-        while cil.weekday() >= 5:
+        while not self.is_trading_day(cil):
             cil += timedelta(days=1)
         return cil
 
@@ -3633,7 +3653,7 @@ class FlowEngine:
         zavirani = self._exchange_close(ted)
         start = max(start, self._exchange_open(ted))
         # O víkendu se neobchoduje a po zavření už okno nemá co dělat
-        if ted.weekday() >= 5 or ted >= zavirani or start >= zavirani:
+        if not self.is_trading_day(ted) or ted >= zavirani or start >= zavirani:
             return None
         return max((start - ted).total_seconds(), 0.0)
 

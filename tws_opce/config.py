@@ -270,10 +270,10 @@ class ImportConfig:
     # Od kdy (HH:MM v časové zóně burzy) se svíčky procházejí. Půlnoc
     # pokrývá overnight seanci i pre-market až do okamžiku zadání
     entry_cross_check_from: str = "00:00"
-    # Načtení podle konfigurace (tlačítko v dialogu): každý obchodní den
-    # v tento čas (HH:MM v časové zóně burzy) se načte soubor
+    # Načtení podle konfigurace (tlačítko v dialogu): každý den včetně
+    # víkendu v tento čas (HH:MM v časové zóně burzy) se načte soubor
     # <auto_load_dir>/<YYYYMMDD>.yaml a hned se zapne zadání po otevření
-    # trhu. Čas musí ležet před otevřením burzy
+    # trhu; den bez souboru se vynechá. Čas musí ležet před otevřením burzy
     auto_load_time: str = "09:15"
     # Adresář se soubory zadání dne; ~ znamená domovský adresář
     auto_load_dir: str = "~/Tmp"
