@@ -26,7 +26,7 @@ connection:
   #   4001 = IB Gateway ostrý účet
   # Port musí být v TWS povolen: Global Configuration > API > Settings >
   # "Enable ActiveX and Socket Clients".
-  port: 7497
+  port: 4002
 
   # Identifikátor klienta API. Každá aplikace připojená k jedné TWS musí mít
   # jiné číslo. Změňte, pokud se k TWS připojujete i jiným programem.
