@@ -75,7 +75,7 @@ class TestZalozeniFlow(ZakladTestu):
         self.assertEqual(prikaz.action, "BUY")
         self.assertEqual(prikaz.orderType, "LMT")
         # LMT na ASK 3,10 + 2 % = 3,162, zaokrouhleno na tik 0,05
-        self.assertAlmostEqual(prikaz.lmtPrice, 3.15)
+        self.assertAlmostEqual(float(prikaz.lmtPrice), 3.15)
         self.assertEqual(len(prikaz.conditions), 1)
 
         podminka = prikaz.conditions[0]
@@ -180,7 +180,7 @@ class TestZalozeniFlow(ZakladTestu):
         self.cfg.trading.entry_order_type = "LMT_MID"
         await self.zaloz_call()
         # Střed trhu 3,05 leží přesně na tiku
-        self.assertAlmostEqual(self.ib.placed[0].order.lmtPrice, 3.05)
+        self.assertAlmostEqual(float(self.ib.placed[0].order.lmtPrice), 3.05)
 
 
 class TestLongShortSoucasne(ZakladTestu):
@@ -991,7 +991,7 @@ class TestChybejiciKotace(ZakladTestu):
 
         self.assertEqual(flow.state, FlowState.ARMED)
         self.assertEqual(len(self.ib.placed), 1)
-        self.assertAlmostEqual(self.ib.placed[0].order.lmtPrice, 3.15)
+        self.assertAlmostEqual(float(self.ib.placed[0].order.lmtPrice), 3.15)
 
     async def test_kotace_se_sirokym_spreadem_prikaz_nezadaji(self):
         self.ib.price_bid, self.ib.price_ask = None, None
@@ -1031,7 +1031,7 @@ class TestPrubehnaAktualizaceLimitu(ZakladTestu):
         self.assertNotAlmostEqual(flow.entry_limit, puvodni)
         # Modifikace se posílá pod stejným orderId
         self.assertEqual(len(self.ib.placed), 1)
-        self.assertAlmostEqual(self.ib.placed[0].order.lmtPrice, 3.65)
+        self.assertAlmostEqual(float(self.ib.placed[0].order.lmtPrice), 3.65)
 
     async def test_prikaz_cekajici_na_podminku_se_neupravuje(self):
         # Podmínka ještě nespustila (PreSubmitted) - příkaz na burze neleží
@@ -1044,7 +1044,7 @@ class TestPrubehnaAktualizaceLimitu(ZakladTestu):
         await self.engine._tick()
 
         self.assertAlmostEqual(flow.entry_limit, puvodni)
-        self.assertAlmostEqual(self.ib.placed[0].order.lmtPrice, puvodni)
+        self.assertAlmostEqual(float(self.ib.placed[0].order.lmtPrice), puvodni)
         # Do TWS šlo jen samotné zadání příkazu
         self.assertEqual(self.ib.oer.messages, 1)
 
@@ -1141,7 +1141,7 @@ class TestPrubehnaAktualizaceLimitu(ZakladTestu):
         await self.engine._tick()
 
         self.assertAlmostEqual(flow.entry_limit, puvodni)
-        self.assertAlmostEqual(self.ib.placed[0].order.lmtPrice, puvodni)
+        self.assertAlmostEqual(float(self.ib.placed[0].order.lmtPrice), puvodni)
 
     async def test_ruseny_prikaz_se_nerusi_znovu(self):
         flow = await self.zaloz_call()
@@ -1222,7 +1222,7 @@ class TestNakupAVystup(ZakladTestu):
         prodej = self.ib.placed[-1].order
         self.assertEqual(prodej.orderType, "LMT")
         # BID 3,00 − 2 % = 2,94, zaokrouhleno na tik 0,05
-        self.assertAlmostEqual(prodej.lmtPrice, 2.95)
+        self.assertAlmostEqual(float(prodej.lmtPrice), 2.95)
 
     async def test_castecne_vyplneni_zrusi_zbytek_nakupu(self):
         # TWS nepovolí nákupní a prodejní příkaz současně na stejném kontraktu,

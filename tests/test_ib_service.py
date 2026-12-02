@@ -11,15 +11,35 @@ import math
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ib_async import OptionComputation, Stock, Ticker
+from ib_async import (
+    CommissionReport,
+    Execution,
+    Fill,
+    LimitOrder,
+    Option,
+    OptionComputation,
+    OrderStatus,
+    Position,
+    Stock,
+    Ticker,
+    Trade,
+)
 
 from tws_opce.config import AppConfig
-from tws_opce.ib_service import IBService, valid_price
+from tws_opce.ib_service import (
+    IBService,
+    filled_quantity,
+    order_quantity,
+    order_ref,
+    to_float,
+    valid_price,
+)
 from tws_opce.ui import linka_varuje, oer_popis, oer_text, stari_text, stav_linky_text
 
 NAN = float("nan")
@@ -401,6 +421,108 @@ class TestDotazuDoTws(unittest.IsolatedAsyncioTestCase):
         with patch("tws_opce.ib_service.REQUEST_TIMEOUT_SEC", 0.05):
             with self.assertLogs("tws_opce.ib_service", level="WARNING"):
                 self.assertIsNone(await self.sluzba.app_trades())
+
+
+def prikaz(ref: str, filled: Decimal | None, status: str = "Submitted") -> Trade:
+    """
+    Příkaz se značkou aplikace ve tvaru, v jakém ho drží ib_async 3:
+    vyplněné množství je Decimal, dokud TWS stav nepošle, je None.
+    """
+    order = LimitOrder("BUY", 2, 1.25, orderRef=ref)
+    return Trade(
+        contract=Option("AAPL", "20261218", 230.0, "C", "SMART"),
+        order=order,
+        orderStatus=OrderStatus(status=status, filled=filled),
+    )
+
+
+class TestTypuIbAsync3(unittest.IsolatedAsyncioTestCase):
+    """
+    ib_async 3 vrací ceny a množství jako Decimal a nevyplněné hodnoty
+    jako None. Služba je na hranici převádí na float / int, aby zbytek
+    aplikace počítal s běžnými čísly.
+    """
+
+    def setUp(self) -> None:
+        self.sluzba = IBService(AppConfig())
+
+    def test_prevod_na_float(self):
+        self.assertEqual(to_float(Decimal("1.25")), 1.25)
+        self.assertEqual(to_float(3), 3.0)
+        # Nevyplněné, nečíselné a nekonečné hodnoty nejsou číslo
+        for hodnota in (None, True, "1.5", NAN, Decimal("Infinity")):
+            self.assertIsNone(to_float(hodnota))
+
+    def test_cena_v_decimal_projde(self):
+        self.assertEqual(valid_price(Decimal("3.05")), 3.05)
+        self.assertIsNone(valid_price(None))
+
+    def test_nevyplneny_stav_je_nula(self):
+        self.assertEqual(filled_quantity(prikaz("x", None)), 0)
+        self.assertEqual(filled_quantity(prikaz("x", Decimal("2"))), 2)
+        self.assertEqual(filled_quantity(None), 0)
+        self.assertEqual(order_quantity(prikaz("x", None)), 2)
+
+    async def test_prikazy_bez_stavu_se_porovnaji(self):
+        # Pod jednou značkou dva záznamy: dokončený příkaz bez stavu (filled
+        # None) a vyplněný - dřív porovnání None spadlo na TypeError
+        ref = order_ref("AAPL-1", "entry")
+        bez_stavu = prikaz(ref, None, "Cancelled")
+        vyplneny = prikaz(ref, Decimal("2"), "Filled")
+
+        async def prazdne(*_args):
+            return []
+
+        self.sluzba.ib.reqAllOpenOrdersAsync = prazdne
+        self.sluzba.ib.reqCompletedOrdersAsync = prazdne
+        self.sluzba.ib.trades = lambda: [vyplneny, bez_stavu]
+        self.assertIs((await self.sluzba.app_trades())[ref], vyplneny)
+        self.sluzba.ib.trades = lambda: [bez_stavu, vyplneny]
+        self.assertIs((await self.sluzba.app_trades())[ref], vyplneny)
+
+    def test_provize_z_commission_and_fees(self):
+        def vyplneni(exec_id: str, castka: Decimal | None) -> Fill:
+            return Fill(
+                contract=Stock("AAPL"),
+                execution=Execution(execId=exec_id, orderRef=order_ref("AAPL-1", "entry")),
+                commissionReport=CommissionReport(execId=exec_id, commissionAndFees=castka),
+                time=datetime.now(timezone.utc),
+            )
+
+        # Zpráva o provizi ještě nedorazila (None) - záznam se přeskočí
+        self.sluzba._raw_fills = lambda: [vyplneni("E1", Decimal("0.65")), vyplneni("E2", None)]
+        self.assertEqual(self.sluzba.commissions(), {"AAPL-1": {"E1": ("entry", 0.65)}})
+
+    async def test_velikost_pozice_v_decimal(self):
+        opce = Option("AAPL", "20261218", 230.0, "C", "SMART")
+        opce.conId = 42
+
+        async def odpoved():
+            return []
+
+        self.sluzba.ib.reqPositionsAsync = odpoved
+        self.sluzba.ib.positions = lambda: [
+            Position(account="DU1", contract=opce, position=Decimal("3")),
+            # Uzavřená pozice (nula) i pozice bez velikosti se vynechají
+            Position(account="DU1", contract=Option(conId=43), position=Decimal(0)),
+            Position(account="DU1", contract=Option(conId=44), position=None),
+        ]
+        pozice = await self.sluzba.positions()
+        self.assertEqual(list(pozice), [42])
+        self.assertEqual(pozice[42].quantity, 3.0)
+        self.assertIsInstance(pozice[42].quantity, float)
+
+    def test_rusene_prikazy_se_znovu_nerusi(self):
+        # ib_async 3 řadí PendingCancel mezi aktivní stavy, opakované zrušení
+        # by ale TWS odmítla hlášením na obrazovce
+        zrusene = []
+        self.sluzba._submit_cancel = zrusene.append
+        with patch.object(IBService, "connected", True):
+            self.sluzba.cancel(prikaz("x", None, "PendingCancel"))
+            self.assertEqual(zrusene, [])
+            aktivni = prikaz("x", None, "Submitted")
+            self.sluzba.cancel(aktivni)
+            self.assertEqual(zrusene, [aktivni])
 
 
 class TestPopisuLinky(unittest.TestCase):

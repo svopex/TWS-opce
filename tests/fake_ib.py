@@ -7,6 +7,7 @@ ib_async; nahrazují se pouze metody, které komunikují se sítí.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 from ib_async import (
     BarData,
@@ -25,14 +26,11 @@ from ib_async import (
 )
 
 from tws_opce.config import AppConfig
-from tws_opce.ib_service import IBService, PositionInfo
+from tws_opce.ib_service import IBService, PositionInfo, order_quantity
 
 # Identifikátory kontraktů používané v testech
 UNDERLYING_CONID = 265598
 OPTION_CONID = 700001
-
-# Nevyplněná hodnota tržních dat - stejně jako ji posílá ib_async
-NAN = float("nan")
 
 
 class FakeIBService(IBService):
@@ -150,7 +148,8 @@ class FakeIBService(IBService):
         option = Option(symbol, expiration, strike, right, "SMART", currency="USD")
         option.conId = self.option_conid(strike)
         option.multiplier = "100"
-        details = ContractDetails(contract=option, minTick=0.05)
+        # ib_async 3 vrací minimální tik jako Decimal
+        details = ContractDetails(contract=option, minTick=Decimal("0.05"))
         return option, details
 
     def option_conid(self, strike: float) -> int:
@@ -194,19 +193,20 @@ class FakeIBService(IBService):
         if contract is None:
             return None
 
-        # Ceny se nastavují až po vytvoření Tickeru - ib_async je v __post_init__
-        # přepisuje na nevyplněné hodnoty, konstruktorem je předat nelze
-        ticker = Ticker(contract=contract)
+        # Nevyplněnou cenu vede ib_async 3 jako None, ceny testu se tak
+        # předávají rovnou konstruktorem
         if contract.conId == UNDERLYING_CONID:
-            ticker.last = NAN if self.price_underlying is None else self.price_underlying
-            return ticker
+            return Ticker(contract=contract, last=self.price_underlying)
 
-        ticker.bid = NAN if self.price_bid is None else self.price_bid
-        ticker.ask = NAN if self.price_ask is None else self.price_ask
+        ticker = Ticker(
+            contract=contract,
+            bid=self.price_bid,
+            ask=self.price_ask,
+            last=self.price_last,
+            close=self.price_close,
+        )
         if contract.strike in self.strike_quotes and contract.conId != OPTION_CONID:
             ticker.bid, ticker.ask = self.strike_quotes[contract.strike]
-        ticker.last = NAN if self.price_last is None else self.price_last
-        ticker.close = NAN if self.price_close is None else self.price_close
         if self.greek_delta is not None:
             ticker.modelGreeks = OptionComputation(tickAttrib=0, delta=self.greek_delta)
         return ticker
@@ -283,11 +283,12 @@ class FakeIBService(IBService):
         Simuluje vyplnění příkazu v TWS včetně záznamu exekuce, ze kterého
         engine přebírá provizi i počet vyplněných příkazů pro OER stejně
         jako z ostré služby. Nulová provize se při převzetí přeskakuje.
+        Množství a ceny se zapisují jako Decimal, stejně jako je plní ib_async 3.
         """
         trade.orderStatus.status = status
-        trade.orderStatus.filled = quantity
-        trade.orderStatus.remaining = max(0, int(trade.order.totalQuantity) - quantity)
-        trade.orderStatus.avgFillPrice = price
+        trade.orderStatus.filled = Decimal(quantity)
+        trade.orderStatus.remaining = Decimal(max(0, order_quantity(trade) - quantity))
+        trade.orderStatus.avgFillPrice = Decimal(str(price))
         # Každé vyplnění založí exekuci (případně i s provizí) - podle
         # exekucí počítá vyplněné příkazy i Order Efficiency Ratio
         self.record_commission(trade, commission)
@@ -306,7 +307,9 @@ class FakeIBService(IBService):
             Fill(
                 contract=trade.contract,
                 execution=execution,
-                commissionReport=CommissionReport(execId=exec_id, commission=commission),
+                commissionReport=CommissionReport(
+                    execId=exec_id, commissionAndFees=Decimal(str(commission))
+                ),
                 time=datetime.now(),
             )
         )

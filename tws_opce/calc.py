@@ -467,11 +467,16 @@ def first_entry_cross(right: str, entry_price: float, bars: list):
     zareagoval cenově podmíněný nákupní příkaz v TWS. Průraz je přesně
     negace entry_still_valid, takže obě kontroly sdílí jednu definici směru.
     Svíčky jsou objekty s poli date, high a low (BarData z ib_async)
-    v časovém pořadí; svíčky bez platné ceny (NaN, záporné) se přeskakují.
+    v časovém pořadí; svíčky bez platné ceny (chybějící, NaN, záporné)
+    se přeskakují.
     """
     strana = entry_cross_side(right)
     for bar in bars:
-        cena = getattr(bar, strana)
+        hodnota = getattr(bar, strana)
+        # ib_async 3 vede ceny svíček jako Decimal a chybějící hodnotu jako None
+        if hodnota is None:
+            continue
+        cena = float(hodnota)
         if math.isfinite(cena) and cena > 0 and not entry_still_valid(right, cena, entry_price):
             return bar
     return None

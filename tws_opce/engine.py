@@ -17,7 +17,16 @@ from zoneinfo import ZoneInfo
 
 from . import calc, store
 from .config import AppConfig
-from .ib_service import IBService, PositionInfo, order_ref, parse_order_ref, valid_price
+from .ib_service import (
+    IBService,
+    PositionInfo,
+    filled_quantity,
+    min_tick,
+    order_quantity,
+    order_ref,
+    parse_order_ref,
+    valid_price,
+)
 from .models import (
     RIGHT_LABELS,
     EntryMissedError,
@@ -653,7 +662,7 @@ class FlowEngine:
                 )
             preview.strike = strike
             preview.option = option
-            preview.min_tick = details.minTick or 0.01
+            preview.min_tick = min_tick(details, 0.01)
 
             # Varování, která nepatří k vybranému kontraktu - převezme je
             # i případný vzdálenější strike hledaný kvůli riziku
@@ -1138,7 +1147,7 @@ class FlowEngine:
             zaklad,
             strike=strike,
             option=option,
-            min_tick=details.minTick or 0.01,
+            min_tick=min_tick(details, 0.01),
             warnings=list(zakladni_varovani),
             delta_estimated=False,
             sl_spread_usd=0.0,
@@ -2578,7 +2587,9 @@ class FlowEngine:
             trade = self._leg(flow, part, "pt")
             typ = "MKT"
             if trade is not None and trade.order.orderType == "LMT":
-                typ = f"LMT {trade.order.lmtPrice:g}"
+                # Limitní cenu vede ib_async 3 jako Decimal, nevyplněnou jako None
+                limit = valid_price(trade.order.lmtPrice)
+                typ = f"LMT {limit:g}" if limit is not None else "LMT"
             return (
                 f"příkaz {typ} s podmínkami PT {flow.level_text('pt', pt_level)} "
                 f"/ SL {flow.level_text('sl', sl_level)}."
@@ -2662,7 +2673,7 @@ class FlowEngine:
             if trade is None:
                 continue
             order = trade.order
-            order.totalQuantity = quantity + int(trade.orderStatus.filled or 0)
+            order.totalQuantity = quantity + filled_quantity(trade)
             self._set_leg(flow, part, which, self.ib.place(flow.option_contract, order))
         return True
 
@@ -2671,7 +2682,7 @@ class FlowEngine:
         zbyva = 0
         for trade in self._legs(flow, part):
             zbyva = max(
-                zbyva, int(trade.order.totalQuantity) - int(trade.orderStatus.filled or 0)
+                zbyva, order_quantity(trade) - filled_quantity(trade)
             )
         return zbyva
 
@@ -2815,7 +2826,7 @@ class FlowEngine:
         flow.option_contract = option
         flow.option_conid = option.conId
         flow.strike = novy_strike
-        flow.min_tick = details.minTick or flow.min_tick
+        flow.min_tick = min_tick(details, flow.min_tick)
         flow.entry_trade = None
         flow.entry_order_id = None
         self.ib.subscribe(option)
@@ -3324,7 +3335,7 @@ class FlowEngine:
         trade = flow.entry_trade
         if trade is None or not flow.state.is_before_entry:
             return False
-        if int(trade.orderStatus.filled or 0) < 1:
+        if filled_quantity(trade) < 1:
             return False
         return self._register_fill(flow)
 
@@ -4084,7 +4095,7 @@ class FlowEngine:
             # protože k němu může být otevřená pozice bez zajištění
             if trade.orderStatus.status in DEAD_ORDER_STATES:
                 continue
-            if trade.orderStatus.filled <= 0 and trade.orderStatus.status == "Filled":
+            if filled_quantity(trade) <= 0 and trade.orderStatus.status == "Filled":
                 continue
 
             try:
@@ -4112,7 +4123,7 @@ class FlowEngine:
         entry_price = float(podminky[0].price)
         right = kontrakt.right
         strike = float(kontrakt.strike)
-        quantity = int(trade.order.totalQuantity)
+        quantity = order_quantity(trade)
         nakup = valid_price(trade.orderStatus.avgFillPrice)
 
         # PT a SL nesou prodejní příkazy: společný podmíněný příkaz má obě
@@ -4134,8 +4145,10 @@ class FlowEngine:
                 stop_loss = float(podminky_pt[1].price)
             elif podminky_pt:
                 profit_target = float(podminky_pt[0].price)
-            elif vystup.order.orderType == "LMT" and nakup:
-                zisk = round((float(vystup.order.lmtPrice) - nakup) * calc.OPTION_MULTIPLIER, 2)
+            elif vystup.order.orderType == "LMT" and nakup and (
+                limit := valid_price(vystup.order.lmtPrice)
+            ):
+                zisk = round((limit - nakup) * calc.OPTION_MULTIPLIER, 2)
                 if zisk > 0:
                     pt_on = False
                     profit_target = zisk
@@ -4145,10 +4158,10 @@ class FlowEngine:
             podminky_sl = vystup_sl.order.conditions
             if podminky_sl:
                 stop_loss = float(podminky_sl[0].price)
-            elif vystup_sl.order.orderType == "STP" and nakup:
-                ztrata = round(
-                    (nakup - float(vystup_sl.order.auxPrice)) * calc.OPTION_MULTIPLIER, 2
-                )
+            elif vystup_sl.order.orderType == "STP" and nakup and (
+                stop := valid_price(vystup_sl.order.auxPrice)
+            ):
+                ztrata = round((nakup - stop) * calc.OPTION_MULTIPLIER, 2)
                 # Nula je platná hodnota - stop na nákupní ceně je break even
                 if ztrata >= 0:
                     sl_on = False
@@ -4186,7 +4199,7 @@ class FlowEngine:
         if nakup is not None:
             flow.fill_price = nakup
             flow.fill_time = datetime.now()
-        flow.filled_quantity = int(trade.orderStatus.filled or 0)
+        flow.filled_quantity = filled_quantity(trade)
 
         await self._restore_flow(flow, prikazy, pozice)
 
@@ -4209,7 +4222,7 @@ class FlowEngine:
         flow.option_contract = option
         flow.option_conid = option.conId
         flow.underlying_conid = flow.underlying_contract.conId
-        flow.min_tick = details.minTick or flow.min_tick
+        flow.min_tick = min_tick(details, flow.min_tick)
 
         self.ib.subscribe(flow.underlying_contract)
         self.ib.subscribe(flow.option_contract)
@@ -4353,9 +4366,10 @@ class FlowEngine:
 
         # Nákupní příkaz stále čeká v trhu
         if vstup is not None and vstup.orderStatus.status not in DEAD_ORDER_STATES:
-            if vstup.orderStatus.filled > 0:
+            vyplneno = filled_quantity(vstup)
+            if vyplneno > 0:
                 # Vyplněné množství je závazné - zajišťovat se bude podle něj
-                flow.filled_quantity = max(flow.filled_quantity, int(vstup.orderStatus.filled))
+                flow.filled_quantity = max(flow.filled_quantity, vyplneno)
                 flow.set_state(FlowState.FILLED, "Obnoveno: nákup vyplněn, zajištění se doplní.")
             else:
                 flow.entry_limit = valid_price(vstup.order.lmtPrice) or flow.entry_limit
@@ -4777,7 +4791,7 @@ class FlowEngine:
         # Příkaz, který TWS teprve přijímá, ruší nebo už plní, se upravovat nesmí
         trade = flow.entry_trade
         if trade is not None:
-            if trade.orderStatus.filled > 0:
+            if filled_quantity(trade) > 0:
                 return False
             if trade.orderStatus.status not in MODIFIABLE_ORDER_STATES:
                 return False
@@ -5198,7 +5212,7 @@ class FlowEngine:
         # závodila s dobíhajícím vyplněním a TWS by hlásila "too late to replace"
         if flow.entry_trade.orderStatus.status not in MODIFIABLE_ORDER_STATES:
             return False
-        if flow.entry_trade.orderStatus.filled > 0:
+        if filled_quantity(flow.entry_trade) > 0:
             return False
 
         # Podmíněný příkaz, jehož podmínka ještě nespustila, drží TWS u sebe
@@ -5297,13 +5311,13 @@ class FlowEngine:
         status = flow.entry_trade.orderStatus
         flow.fill_price = valid_price(status.avgFillPrice) or flow.entry_limit
         flow.fill_time = datetime.now()
-        flow.filled_quantity = int(status.filled)
+        flow.filled_quantity = filled_quantity(flow.entry_trade)
         # Kompenzace SL o spread se počítá ze skutečné nákupní ceny, proto až teď
         self._apply_sl_spread(flow)
         price_text = f"{flow.fill_price:g}" if flow.fill_price is not None else "neznámou cenu"
         flow.set_state(
             FlowState.FILLED,
-            f"Nakoupeno {int(status.filled)} ks za {price_text}.",
+            f"Nakoupeno {flow.filled_quantity} ks za {price_text}.",
         )
         self.log_event(f"{flow.id}: {flow.message}")
         return True
@@ -5318,7 +5332,7 @@ class FlowEngine:
         zajistit už nakoupenou pozici.
         """
         trade = flow.entry_trade
-        filled = int(trade.orderStatus.filled) if trade else flow.quantity
+        filled = filled_quantity(trade) if trade else flow.quantity
         if filled < 1:
             return False
 
@@ -5391,7 +5405,7 @@ class FlowEngine:
             and not flow.main_close_requested
             and self._part_modifiable(flow, "exit")
         ):
-            filled = int(flow.entry_trade.orderStatus.filled)
+            filled = filled_quantity(flow.entry_trade)
             # Kolik kusů má hlavní část ještě prodat: nakoupené mínus prodané
             # runnery, mínus kusy běžícího runneru a mínus vlastní částečné prodeje
             cilove = max(
@@ -5617,7 +5631,7 @@ class FlowEngine:
         mrtve = [t for t in legy if t.orderStatus.status in DEAD_ORDER_STATES]
         if not mrtve or len(mrtve) == len(legy):
             return False
-        if any(t.orderStatus.filled > 0 for t in legy):
+        if any(filled_quantity(t) > 0 for t in legy):
             return False
 
         klic = f"{flow.id}:{part}"
@@ -5691,7 +5705,7 @@ class FlowEngine:
 
         if flow.exit_trade.orderStatus.status == "Filled":
             cena = valid_price(flow.exit_trade.orderStatus.avgFillPrice)
-            prodano = int(flow.exit_trade.orderStatus.filled or 0)
+            prodano = filled_quantity(flow.exit_trade)
 
             # Zbylý runner (prodaný samostatně i v rámci celé pozice)
             # se zúčtuje do realizovaného výsledku
@@ -5739,7 +5753,7 @@ class FlowEngine:
         if trade is None or trade.orderStatus.status not in MODIFIABLE_ORDER_STATES:
             return False
         # Částečně vyplněný příkaz se neruší, aby se prodej nezdvojil
-        if trade.orderStatus.filled > 0:
+        if filled_quantity(trade) > 0:
             return False
 
         odeslano = getattr(flow, f"{cast}_market_sent")
@@ -5798,7 +5812,7 @@ class FlowEngine:
         hodnota = 0.0
         vyplnene: list[Any] = []
         for trade in self._legs(flow, part):
-            mnozstvi = int(trade.orderStatus.filled or 0)
+            mnozstvi = filled_quantity(trade)
             cena = valid_price(trade.orderStatus.avgFillPrice)
             if mnozstvi <= 0 or cena is None:
                 continue

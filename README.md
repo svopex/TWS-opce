@@ -69,7 +69,9 @@ Po aktivaci prostředí příkazem `activate` funguje `python` na všech systém
 Bez aktivace lze aplikaci spustit přímo: `.venv/bin/python main.py`
 (na Windows `.venv\Scripts\python.exe main.py`).
 
-Vyžadován je Python 3.10 nebo novější.
+Vyžadován je Python 3.11 nebo novější a TWS / IB Gateway 10.51 nebo novější.
+Aplikace používá `ib_async` 3, která komunikuje s TWS protokolem protobuf;
+starší TWS se nepřipojí (IBKR od prosince 2026 jiné verze API nepřijímá).
 
 ### Přepínače
 
@@ -1511,7 +1513,7 @@ tws_opce/
   config.py              načtení, validace a založení konfigurace ze šablony
   calc.py                výpočty (typ opce, SL, spread, množství, limity)
   models.py              model obchodu a jeho stavy
-  ib_service.py          obálka nad ib_async (kontrakty, data, příkazy)
+  ib_service.py          obálka nad ib_async (kontrakty, data, příkazy; Decimal z ib_async převádí na float)
   engine.py              řízení obchodů a monitorovací smyčka
   oer.py                 denní počítadlo Order Efficiency Ratio (zprávy do TWS / vyplnění)
   store.py               ukládání stavu obchodů na disk

@@ -221,7 +221,7 @@ class TestPrikazyPoNakupu(ZakladRezimu):
 
         # SL: stop-market na ceně opce 3,00 - 0,10
         self.assertEqual(sl.order.orderType, "STP")
-        self.assertAlmostEqual(sl.order.auxPrice, 2.90)
+        self.assertAlmostEqual(float(sl.order.auxPrice), 2.90)
         self.assertEqual(sl.order.conditions, [])
         self.assertTrue(sl.order.orderRef.endswith(":exitsl"))
 
@@ -240,7 +240,7 @@ class TestPrikazyPoNakupu(ZakladRezimu):
         pt, sl = flow.exit_trade, flow.exit_sl_trade
         # PT: limit na ceně opce 3,00 + 0,10
         self.assertEqual(pt.order.orderType, "LMT")
-        self.assertAlmostEqual(pt.order.lmtPrice, 3.10)
+        self.assertAlmostEqual(float(pt.order.lmtPrice), 3.10)
         self.assertEqual(pt.order.conditions, [])
         # SL: tržní příkaz s jedinou podmínkou na podkladu
         self.assertEqual(sl.order.orderType, "MKT")
@@ -254,9 +254,9 @@ class TestPrikazyPoNakupu(ZakladRezimu):
 
         pt, sl = flow.exit_trade, flow.exit_sl_trade
         self.assertEqual(pt.order.orderType, "LMT")
-        self.assertAlmostEqual(pt.order.lmtPrice, 3.10)
+        self.assertAlmostEqual(float(pt.order.lmtPrice), 3.10)
         self.assertEqual(sl.order.orderType, "STP")
-        self.assertAlmostEqual(sl.order.auxPrice, 2.90)
+        self.assertAlmostEqual(float(sl.order.auxPrice), 2.90)
         self.assertEqual(pt.order.ocaGroup, sl.order.ocaGroup)
 
     async def test_oba_na_podkladu_jeden_prikaz_bez_oca(self):
@@ -272,13 +272,13 @@ class TestPrikazyPoNakupu(ZakladRezimu):
         # Tik 0,05: 3,00 + 0,07 = 3,07 -> 3,05; 3,00 - 0,07 = 2,93 -> 2,95
         flow = await self.zaloz(False, False, 7.0, 7.0)
         await self.nakup(flow, 1, 3.00)
-        self.assertAlmostEqual(flow.exit_trade.order.lmtPrice, 3.05)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.95)
+        self.assertAlmostEqual(float(flow.exit_trade.order.lmtPrice), 3.05)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.95)
 
     async def test_ztrata_vetsi_nez_premie_da_stop_na_jednom_tiku(self):
         flow = await self.zaloz(True, False, 235.0, 500.0)
         await self.nakup(flow, 1, 3.00)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 0.05)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 0.05)
 
     async def test_stav_popisuje_oba_prikazy(self):
         flow = await self.zaloz(False, False, 10.0, 10.0)
@@ -440,9 +440,9 @@ class TestZmenyUrovniNaOpci(ZakladRezimu):
 
         self.assertAlmostEqual(flow.profit_target, 20.0)
         self.assertAlmostEqual(flow.pt_multiple, 2.0)
-        self.assertAlmostEqual(flow.exit_trade.order.lmtPrice, 3.20)
+        self.assertAlmostEqual(float(flow.exit_trade.order.lmtPrice), 3.20)
         # SL příkaz zůstává beze změny
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.90)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.90)
 
     async def test_nasobek_cile_na_podkladu_pri_sl_na_opci(self):
         flow = await self.zaloz(True, False, 235.0, 10.0)
@@ -463,12 +463,12 @@ class TestZmenyUrovniNaOpci(ZakladRezimu):
         await self.engine.set_stop_loss(flow.id, "be")
 
         self.assertAlmostEqual(flow.stop_loss, 0.0)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 3.00)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 3.00)
         self.assertFalse(flow.main_close_requested)
 
         await self.engine.set_stop_loss(flow.id, "puvodni")
         self.assertAlmostEqual(flow.stop_loss, 10.0)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.90)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.90)
 
     async def test_prorazeny_sl_na_opci_proda_trhem(self):
         flow = await self.zaloz(False, False, 10.0, 10.0)
@@ -493,7 +493,7 @@ class TestZmenyUrovniNaOpci(ZakladRezimu):
         # na tik 0,05 stojí stop na 2,90
         flow = await self.zaloz(False, False, 20.0, 12.0)
         await self.nakup(flow, 1, 3.00)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.90)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.90)
         pt, sl = flow.exit_trade, flow.exit_sl_trade
         # BID přesně na stop ceně příkazu - stop by se v TWS spustil
         self.ib.price_bid = 2.90
@@ -527,9 +527,9 @@ class TestRunnerNaOpci(ZakladRezimu):
         self.assertIsNotNone(flow.runner_trade)
         self.assertIsNotNone(flow.runner_sl_trade)
         self.assertEqual(flow.runner_trade.order.orderType, "LMT")
-        self.assertAlmostEqual(flow.runner_trade.order.lmtPrice, 3.20)
+        self.assertAlmostEqual(float(flow.runner_trade.order.lmtPrice), 3.20)
         self.assertEqual(flow.runner_sl_trade.order.orderType, "STP")
-        self.assertAlmostEqual(flow.runner_sl_trade.order.auxPrice, 2.90)
+        self.assertAlmostEqual(float(flow.runner_sl_trade.order.auxPrice), 2.90)
         self.assertTrue(flow.runner_trade.order.orderRef.endswith(":runner"))
         self.assertTrue(flow.runner_sl_trade.order.orderRef.endswith(":runnersl"))
         # Runner má vlastní OCA skupinu odlišnou od hlavní části
@@ -577,9 +577,9 @@ class TestRunnerNaOpci(ZakladRezimu):
         await self.engine.set_runner_stop_loss(flow.id, "be")
 
         self.assertAlmostEqual(flow.runner_sl, 0.0)
-        self.assertAlmostEqual(flow.runner_sl_trade.order.auxPrice, 3.00)
+        self.assertAlmostEqual(float(flow.runner_sl_trade.order.auxPrice), 3.00)
         # Hlavní část si drží původní stop
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.90)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.90)
 
     async def test_runner_pred_nakupem_v_smisenem_rezimu(self):
         flow = await self.zaloz(True, False, 235.0, 10.0, quantity=3)
@@ -827,7 +827,7 @@ class TestObnovaDvojice(ZakladSeStavem):
         await novy.change_profit_target(prevzaty.id, 20.0)
         self.assertAlmostEqual(prevzaty.profit_target, 20.0)
         # Zisk 20 USD na kontrakt = limit 0,20 nad nákupní cenou
-        self.assertAlmostEqual(prevzaty.exit_trade.order.lmtPrice, 3.20)
+        self.assertAlmostEqual(float(prevzaty.exit_trade.order.lmtPrice), 3.20)
 
     async def test_prevzeti_podle_samotneho_stop_prikazu(self):
         """Přežil-li jen příkaz pro SL, obchod se nesmí převzít jako oba na podkladu."""
@@ -852,7 +852,7 @@ class TestObnovaDvojice(ZakladSeStavem):
         flow = await self.zaloz_nakoupeny()
         self.ib.price_bid, self.ib.price_ask = 3.20, 3.30
         await self.engine.set_stop_loss(flow.id, "be")
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 3.00)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 3.00)
         Path(self.cfg.state.file).unlink()
 
         novy = FlowEngine(self.cfg, self.ib)
@@ -1241,7 +1241,7 @@ class TestStropuZtratyNaOpci(ZakladRezimu):
 
         await self.engine._tick()
 
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 0.05)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 0.05)
         self.assertAlmostEqual(flow.expected_loss, -295.0)
 
     async def test_mensi_ztrata_se_nemeni(self):
@@ -1359,8 +1359,8 @@ class TestNeznameNakupniCeny(ZakladRezimu):
         self.assertEqual(flow.state, FlowState.EXIT_ARMED)
         # Střed kotace 3,05 je náhradní základ: limit 3,15, stop 2,95
         self.assertAlmostEqual(flow.fill_price, 3.05)
-        self.assertAlmostEqual(flow.exit_trade.order.lmtPrice, 3.15)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.95)
+        self.assertAlmostEqual(float(flow.exit_trade.order.lmtPrice), 3.15)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.95)
         self.assertTrue(any("neposlala nákupní cenu" in z for _, z in self.engine.events))
 
     async def test_bez_jakekoliv_ceny_zustava_chyba(self):
@@ -1522,7 +1522,7 @@ class TestKompenzaceSpreadu(ZakladRezimu):
         # 30 zadaných + 10 spread = stop o 0,40 pod nákupní cenou
         self.assertAlmostEqual(flow.sl_spread_usd, 10.0)
         self.assertAlmostEqual(flow.stop_loss, 40.0)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.70)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.70)
 
     async def test_bez_prepinace_zustava_zadana_hodnota(self):
         flow = await self.zaloz(False, False, 10.0, 30.0)
@@ -1530,7 +1530,7 @@ class TestKompenzaceSpreadu(ZakladRezimu):
 
         self.assertAlmostEqual(flow.sl_spread_usd, 0.0)
         self.assertAlmostEqual(flow.stop_loss, 30.0)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.80)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.80)
 
     async def test_kompenzace_se_neopakuje(self):
         flow = await self.zaloz(False, False, 10.0, 30.0, sl_spread_compensated=True)
@@ -1546,7 +1546,7 @@ class TestKompenzaceSpreadu(ZakladRezimu):
         await self.nakup(flow, 1, 3.05)
 
         self.assertAlmostEqual(flow.sl_spread_usd, 5.0)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.70)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.70)
 
     async def test_nakup_na_bidu_nekompenzuje(self):
         flow = await self.zaloz(False, False, 10.0, 30.0, sl_spread_compensated=True)
@@ -1583,7 +1583,7 @@ class TestKompenzaceSpreadu(ZakladRezimu):
 
         # Break even se nekompenzuje - prodej má stát na zaplacené ceně
         self.assertAlmostEqual(flow.stop_loss, 0.0)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 3.10)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 3.10)
 
     async def test_navrat_na_pocatecni_sl_je_kompenzovany(self):
         flow = await self.zaloz(False, False, 10.0, 30.0, sl_spread_compensated=True)
@@ -1594,7 +1594,7 @@ class TestKompenzaceSpreadu(ZakladRezimu):
         await self.engine.set_stop_loss(flow.id, "puvodni")
 
         self.assertAlmostEqual(flow.stop_loss, 40.0)
-        self.assertAlmostEqual(flow.exit_sl_trade.order.auxPrice, 2.70)
+        self.assertAlmostEqual(float(flow.exit_sl_trade.order.auxPrice), 2.70)
 
     async def test_pred_nakupem_ukazuje_sl_i_ztratu_s_odhadem_spreadu(self):
         flow = await self.zaloz(
@@ -1636,7 +1636,7 @@ class TestKompenzaceSpreadu(ZakladRezimu):
         await self.engine.set_runner(flow.id, 2.0)
 
         self.assertAlmostEqual(flow.runner_stop_loss, 40.0)
-        self.assertAlmostEqual(flow.runner_sl_trade.order.auxPrice, 2.70)
+        self.assertAlmostEqual(float(flow.runner_sl_trade.order.auxPrice), 2.70)
 
 
 class TestStropuSpreaduVOdhadu(ZakladRezimu):
