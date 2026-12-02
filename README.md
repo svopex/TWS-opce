@@ -1069,7 +1069,8 @@ než jaká byla skutečnost.
   a nejhorší obchod dne. Pruh *Porovnání*
   vynáší výsledek proti největšímu výsledku dne — ztráta doleva, zisk doprava.
 * **Průběh dne** — kumulovaný realizovaný výsledek po provizích, bod za každý
-  uzavřený obchod.
+  uzavřený obchod. Na ose X je pořadové číslo obchodu (0 = start), datum
+  a čas ukončení obchodu ukazuje tooltip.
 * **Výsledek podle tickeru** — součet realizovaného i otevřeného výsledku
   po provizích, po tickerech, seřazený od nejlepšího po nejhorší.
 

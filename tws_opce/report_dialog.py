@@ -745,21 +745,36 @@ class ReportDialog:
         self._podpis_krivka = podpis
 
         barvy = self._barvy()
-        kategorie = ["start"] + [f"{cas:%H:%M}" for cas, _ in podklad.krivka]
-        hodnoty = [0.0] + [round(hodnota, 2) for _, hodnota in podklad.krivka]
+        # Na ose X je pořadové číslo uzavřeného obchodu (0 = start). Časy
+        # ukončení by osu rozmístily nerovnoměrně a v přehledu za všechny dny
+        # by se opakovaly bez data - čas s datem proto ukazuje až tooltip
+        kategorie = [str(poradi) for poradi in range(len(podklad.krivka) + 1)]
+        # Čas ukončení ve stejném formátu jako v tabulce obchodů
+        body = [{"value": 0.0, "popis": "Start"}] + [
+            {"value": round(hodnota, 2), "popis": f"Obchod {poradi} · {datum_cas(cas)}"}
+            for poradi, (cas, hodnota) in enumerate(podklad.krivka, start=1)
+        ]
         # Barva křivky se řídí tím, jak den skončil
-        kladny = hodnoty[-1] >= 0
+        kladny = body[-1]["value"] >= 0
         barva = barvy["zisk"] if kladny else barvy["ztrata"]
         vypln = barvy["zisk_slabe"] if kladny else barvy["ztrata_slabe"]
 
         moznosti: dict[str, Any] = {
             "grid": {"left": 58, "right": 18, "top": 18, "bottom": 26},
-            "tooltip": {"trigger": "axis"},
+            "tooltip": {
+                "trigger": "axis",
+                # Klíč s dvojtečkou NiceGUI předá jako JavaScript: tooltip
+                # ukáže číslo obchodu s časem ukončení a kumulovaný výsledek
+                ":formatter": (
+                    "p => p[0].data.popis + '<br>' + p[0].marker"
+                    " + p[0].data.value.toFixed(2)"
+                ),
+            },
             **self._osy(kategorie, barvy),
             "series": [
                 {
                     "type": "line",
-                    "data": hodnoty,
+                    "data": body,
                     "smooth": True,
                     # Bez monotónního prokládání by křivka mezi body přestřelovala
                     # a den by chvílemi vypadal ztrátověji, než ve skutečnosti byl
