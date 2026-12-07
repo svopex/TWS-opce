@@ -985,8 +985,9 @@ class FlowEngine:
         kotacemi se vstupy `vstupy` stejně jako vybraný kontrakt. Hledání
         končí u prvního vyhovujícího, u kontraktu s deltou při vstupu pod
         strike.risk_min_delta (dál je delta ještě nižší), nebo po vyčerpání
-        kandidátů. Kontrakt se spreadem nad limitem se přeskočí.
-        zakladni_varovani jsou varování nezávislá na kontraktu.
+        kandidátů. Spread nad limitem kandidáta nevyřazuje: stropuje se
+        limitem jako u vybraného kontraktu a nákupní příkaz čeká v obchodu,
+        dokud spread neklesne. zakladni_varovani jsou varování nezávislá na kontraktu.
 
         Vrací vyhovující náhled, jehož odběr tržních dat přebírá volající,
         nebo None s důvodem neúspěchu. Odběr kontraktu ze vstupního náhledu
@@ -1029,16 +1030,8 @@ class FlowEngine:
                         f"(strike.risk_min_delta)."
                     )
 
-                # Nad limitem spreadu by se nákup do trhu nedostal
-                if calc.spread_over_limit(
-                    kandidat.option_bid,
-                    kandidat.option_ask,
-                    vstupy.limit_spreadu,
-                    self.cfg.trading.cheap_option_rule,
-                ):
-                    duvod = f"Strike {strike:g} má spread nad limitem {vstupy.limit_spreadu:g} %."
-                    continue
-
+                # Rozhoduje riziko se spreadem stropovaným limitem; spread nad
+                # limitem kandidáta nevyřazuje (viz docstring)
                 if kandidat.risk_problem:
                     duvod = (
                         f"Ani vzdálenější strike {strike:g} se do rizika nevejde "
@@ -2003,12 +1996,7 @@ class FlowEngine:
 
             # Při příliš širokém spreadu se příkaz zatím nezadává
             if flow.spread_over_limit():
-                flow.set_state(
-                    FlowState.SPREAD_BLOCKED,
-                    f"Spread {flow.option_spread_pct:.2f} % > limit {max_spread:g} %, "
-                    f"příkaz nebyl zadán.",
-                )
-                self.log_event(f"{flow.id}: {flow.message}")
+                self._block_on_spread(flow, "příkaz nebyl zadán.")
             else:
                 self._place_entry(flow)
 
@@ -4613,7 +4601,6 @@ class FlowEngine:
         (jen při zapnutém trading.cancel_on_spread_breach). Vrací True, pokud
         se příkaz stáhl.
         """
-        spread = flow.option_spread_pct
         if (
             not self.cfg.trading.cancel_on_spread_breach
             or flow.state != FlowState.ARMED
@@ -4624,16 +4611,26 @@ class FlowEngine:
         self.ib.cancel(flow.entry_trade)
         flow.entry_trade = None
         flow.entry_order_id = None
-        flow.blocked_since = datetime.now()
         # Každé další odstranění prodlouží prodlevu před návratem do trhu
         flow.spread_breaches += 1
+        self._block_on_spread(flow, "příkaz odstraněn z trhu.", start_delay=True)
+        return True
+
+    def _block_on_spread(self, flow: Flow, poznamka: str, start_delay: bool = False) -> None:
+        """
+        Převede obchod před nákupem do stavu SPREAD_BLOCKED - spread opce je
+        nad limitem a nákupní příkaz v trhu není. poznamka doplní zprávu
+        o tom, co se s příkazem stalo. start_delay=True spustí prodlevu před
+        návratem do trhu (viz _can_rearm) - pro příkaz, který v trhu už byl.
+        """
+        if start_delay:
+            flow.blocked_since = datetime.now()
         flow.set_state(
             FlowState.SPREAD_BLOCKED,
-            f"Spread {spread:.2f} % > limit {flow.max_spread_pct:g} %, "
-            f"příkaz odstraněn z trhu.",
+            f"Spread {flow.option_spread_pct:.2f} % > limit {flow.max_spread_pct:g} %, "
+            f"{poznamka}",
         )
         self.log_event(f"{flow.id}: {flow.message}")
-        return True
 
     def _handle_spread(self, flow: Flow) -> bool:
         """
@@ -5007,8 +5004,9 @@ class FlowEngine:
         """
         Přesune čekající obchod na vzdálenější strike z hledání podle rizika:
         převezme kontrakt, úrovně i množství z náhledu, zruší nákupní příkaz
-        na dosavadním kontraktu a zadá nový. Obchod bez příkazu v trhu
-        (spread nad limitem, chybějící kotace) si ho zadá sám, až to půjde.
+        na dosavadním kontraktu a zadá nový, pokud to spread nového kontraktu
+        dovolí. Jinak, stejně jako obchod bez příkazu v trhu (spread nad
+        limitem, chybějící kotace), si ho zadá sám, až to půjde.
         Výměna stojí dvě zprávy; nepustí-li je rozpočet OER, řeší se jako
         neúspěch hledání.
         """
@@ -5047,7 +5045,13 @@ class FlowEngine:
             f"{flow.quantity} ks, ztráta na SL ≈ "
             f"{flow.quantity * (kandidat.loss_per_contract or 0):.0f} USD."
         )
-        if mel_prikaz:
+        if not mel_prikaz:
+            return
+        # Nový kontrakt se spreadem nad limitem do širokého trhu nenakupuje -
+        # příkaz čeká zablokovaný a vrátí ho _handle_spread po zúžení spreadu
+        if flow.spread_over_limit():
+            self._block_on_spread(flow, "příkaz po posunu strike nebyl zadán.", start_delay=True)
+        else:
             self._place_entry(flow)
 
     def entry_cross_start(self) -> datetime | None:

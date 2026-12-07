@@ -706,9 +706,15 @@ takže ztráta na SL klesá. Aplikace prochází strike za původně vybraným
 (u CALL výš, u PUT níž), nejvýš `strike.risk_max_extra_steps` kroků rastru
 (výchozí 10), a každý ověří živými kotacemi stejně jako vybraný kontrakt.
 Vezme první, na kterém se do rizika vejde aspoň `min_quantity` kontraktů.
-Kontrakt se spreadem nad limitem přeskočí; hledání končí u strike s deltou
-při vstupu pod `strike.risk_min_delta` (výchozí 0,20) — taková opce se
-z pohybu podkladu skoro nezhodnotí a dál je delta ještě nižší. Aby se
+Spread kandidáta se posuzuje stejně jako u vybraného kontraktu: do odhadu
+ztráty se započte nejvýš do limitu `max_spread_pct` a kontrakt se spreadem
+nad limitem se kvůli tomu nevyřadí — široký spread (typicky hned po
+otevření trhu) je přechodný. Obchod na takovém strike vznikne s varováním
+o spreadu a nákupní příkaz čeká zablokovaný, dokud spread neklesne pod
+limit; totéž platí pro čekající obchod přesunutý na vzdálenější strike při
+přepočtu. Hledání končí u strike s deltou při vstupu pod
+`strike.risk_min_delta` (výchozí 0,20) — taková opce se z pohybu podkladu
+skoro nezhodnotí a dál je delta ještě nižší. Aby se
 nemuselo ověřovat strike po strike, odhadne aplikace první vhodný modelem
 (implikovaná volatilita vybraného kontraktu, cena a delta každého kandidáta
 při vstupu) a ověřování začne o jeden strike blíž než odhad.

@@ -174,6 +174,29 @@ class TestPosunStrike(ZakladRizika):
 
         self.assertEqual(preview.strike, 235.0)
 
+    async def test_kandidat_se_spreadem_nad_limitem_se_prijme(self):
+        # Široký spread je přechodný - vzdálenější strike se přijme a příkaz
+        # počká v obchodu, dokud spread neklesne pod limit
+        self.ib.strike_quotes[237.5] = (1.15, 1.40)
+
+        preview = await self.priprav()
+
+        self.assertEqual(preview.strike, 237.5)
+        self.assertEqual(preview.risk_problem, "")
+        self.assertTrue(any("Aktuální spread" in v for v in preview.warnings))
+        self.assertTrue(any("Strike posunut z 232.5 na 237.5" in v for v in preview.warnings))
+
+    async def test_kandidat_se_spreadem_nad_limitem_mimo_riziko_se_preskoci(self):
+        # Jediný povolený krok vede na 235 se širokým spreadem, který se do
+        # rizika nevejde - důvodem je riziko, ne spread
+        self.cfg.strike.risk_max_extra_steps = 1
+        self.ib.strike_quotes[235.0] = (1.90, 2.20)
+
+        preview = await self.priprav()
+
+        self.assertEqual(preview.strike, 232.5)
+        self.assertIn("Ani vzdálenější strike 235 se do rizika nevejde", preview.risk_problem)
+
 
 class TestZadaniARiziko(ZakladRizika):
     """Založení obchodu: import riziko vynucuje, formulář jen varuje."""
@@ -297,6 +320,28 @@ class TestRizikoPrepoctu(ZakladRizika):
         )
         self.assertTrue(self.zaznamy("strike posunut z 232.5 na 237.5"))
         self.assertEqual(self.engine._risk_tasks, {})
+
+    async def test_posun_na_strike_se_sirokym_spreadem_prikaz_nezada(self):
+        # Vzdálenější strike má spread nad limitem - obchod se na něj přesune,
+        # ale nákupní příkaz do širokého trhu nepošle
+        self.ib.strike_quotes[237.5] = (1.15, 1.40)
+
+        flow = await self.zaloz_a_zdraz(enforce_risk=True)
+
+        self.assertEqual(flow.strike, 237.5)
+        self.assertEqual(flow.state, FlowState.SPREAD_BLOCKED)
+        self.assertIsNone(flow.entry_trade)
+        self.assertEqual(len(self.ib.placed), 1)
+        self.assertIn(self.ib.placed[0], self.ib.cancelled)
+
+        # Po zúžení spreadu a uplynutí prodlevy se příkaz zadá na nový kontrakt
+        self.ib.strike_quotes[237.5] = KOTACE[237.5]
+        flow.blocked_since = datetime.now() - timedelta(hours=1)
+        await self.engine._tick()
+
+        self.assertEqual(flow.state, FlowState.ARMED)
+        self.assertEqual(len(self.ib.placed), 2)
+        self.assertEqual(flow.entry_trade.contract.strike, 237.5)
 
     async def test_bez_vyhovujiciho_strike_se_obchod_zrusi(self):
         self.cfg.strike.risk_min_delta = 0.45
