@@ -92,8 +92,7 @@ Při prvním spuštění vznikne `config.yaml` jako kopie komentované šablony
 vznikne soubor z výchozích hodnot bez komentářů). Chybí-li v souboru některý
 klíč, platí výchozí hodnota z kódu — a právě ty se v tomto dokumentu označují
 jako „výchozí". Šablona se od nich v několika položkách záměrně liší (port,
-velikost účtu a risk, limit spreadu, `trading.auto_close_minutes_before`,
-`expiration.min_dte`), takže čerstvě založený `config.yaml` je vždy dobré
+velikost účtu a risk, limit spreadu), takže čerstvě založený `config.yaml` je vždy dobré
 projít.
 
 ## Jak aplikace pracuje
@@ -798,7 +797,7 @@ zadá i bez kotací.
 ### Automatické uzavření před koncem obchodování
 
 Několik minut před zavřením burzy (`trading.auto_close_minutes_before` —
-v šabloně 5 minut, chybí-li klíč, 15) aplikace sama ukončí všechny běžící
+výchozí 15 minut) aplikace sama ukončí všechny běžící
 obchody: čekající obchody zruší a odstraní jejich nákupní příkazy z trhu,
 otevřené pozice prodá tržním příkazem. Uzavírací okno trvá až do zavření
 burzy; obchod zadaný uvnitř okna se do trhu vůbec neposílá a rovnou skončí
