@@ -147,6 +147,20 @@ def filled_quantity(trade: Trade | None) -> int:
     return int(to_float(trade.orderStatus.filled) or 0)
 
 
+def reported_filled_quantity(trade: Trade | None) -> int:
+    """
+    Kolik kusů příkazu TWS vyplnil, včetně příkazu načteného mezi dokončenými.
+
+    Dokončený příkaz (reqCompletedOrders) přichází bez hlášení stavu, takže
+    OrderStatus.filled zůstává prázdné; vyplněné množství nese jen samotný
+    příkaz v order.filledQuantity. Bere se větší z obou údajů.
+    """
+    if trade is None:
+        return 0
+    z_prikazu = int(to_float(trade.order.filledQuantity) or 0)
+    return max(filled_quantity(trade), z_prikazu)
+
+
 def order_quantity(trade: Trade) -> int:
     """Celkové množství příkazu (totalQuantity, Decimal v ib_async 3) jako int."""
     return int(to_float(trade.order.totalQuantity) or 0)
@@ -823,7 +837,9 @@ class IBService:
                 continue
             # Pod jednou značkou může být více záznamů; přednost má vyplněný příkaz
             drivejsi = nalezene.get(ref)
-            if drivejsi is not None and filled_quantity(drivejsi) >= filled_quantity(trade):
+            if drivejsi is not None and reported_filled_quantity(
+                drivejsi
+            ) >= reported_filled_quantity(trade):
                 continue
             nalezene[ref] = trade
         return nalezene

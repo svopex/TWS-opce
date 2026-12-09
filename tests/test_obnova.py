@@ -8,6 +8,7 @@ nikoliv od zápisu v uloženém souboru.
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 import logging
 import sys
 import unittest
@@ -714,6 +715,117 @@ class TestObnovaStavu(ZakladObnovy):
         finally:
             logging.disable(logging.NOTSET)
         self.assertEqual(novy.flows, {})
+
+
+
+class TestVlastnichKusu(ZakladObnovy):
+    """Obnovený obchod si z pozice na účtu bere jen kusy, které sám koupil."""
+
+    async def nakup(self, flow, kusy: int = 2) -> None:
+        """Vyplní nákup obchodu a nechá smyčku zadat zajištění."""
+        self.ib.fill(flow.entry_trade, kusy, 3.10)
+        await self.engine._tick()
+        await self.engine._tick()
+
+    async def test_rucne_dokoupene_kusy_se_obchodu_nepripoctou(self):
+        async def priprav(flow):
+            await self.nakup(flow)
+            # Obchodník dokoupil v TWS ručně 3 ks téhož kontraktu
+            self.ib.held_positions[OPTION_CONID] = 5
+
+        novy = await self.zaloz_a_restartuj(priprav)
+        obnovene = list(novy.flows.values())[0]
+
+        self.assertEqual(obnovene.state, FlowState.EXIT_ARMED)
+        self.assertEqual(obnovene.filled_quantity, 2)
+        # Ruční kusy se hlásí jako neřízené - jen ty navíc
+        self.assertEqual(novy.unmanaged[OPTION_CONID].quantity, 3)
+        udalosti = " ".join(zprava for _, zprava in novy.events)
+        self.assertIn("3 ks navíc", udalosti)
+        self.assertIn(obnovene.id, udalosti)
+
+    async def test_prodej_behem_vypadku_snizi_drzene_mnozstvi(self):
+        async def priprav(flow):
+            await self.nakup(flow)
+            # Během výpadku se jeden kus prodal ručně v TWS
+            self.ib.held_positions[OPTION_CONID] = 1
+
+        novy = await self.zaloz_a_restartuj(priprav)
+        obnovene = list(novy.flows.values())[0]
+
+        self.assertEqual(obnovene.filled_quantity, 1)
+        self.assertEqual(novy.unmanaged, {})
+
+    async def test_cekajici_nakup_si_cizi_pozici_neprivlastni(self):
+        async def priprav(flow):
+            # Nákup čeká v trhu, obchodník mezitím ručně koupil stejný kontrakt
+            self.ib.held_positions[OPTION_CONID] = 2
+
+        novy = await self.zaloz_a_restartuj(priprav)
+        obnovene = list(novy.flows.values())[0]
+
+        self.assertEqual(obnovene.state, FlowState.ARMED)
+        self.assertEqual(obnovene.filled_quantity, 0)
+        self.assertEqual(self.ib.cancelled, [])
+
+    async def test_dokonceny_nakup_bez_stavu_vyplneni_se_pozna(self):
+        async def priprav(flow):
+            # Nákup se vyplnil během výpadku; TWS ho vrátí mezi dokončenými
+            # příkazy, které nesou vyplněné množství jen v order.filledQuantity
+            flow.entry_trade.orderStatus.status = "Filled"
+            flow.entry_trade.order.filledQuantity = Decimal(2)
+            self.ib.held_positions[OPTION_CONID] = 3
+
+        novy = await self.zaloz_a_restartuj(priprav)
+        obnovene = list(novy.flows.values())[0]
+
+        self.assertEqual(obnovene.filled_quantity, 2)
+        self.assertEqual(novy.unmanaged[OPTION_CONID].quantity, 1)
+
+    async def test_dva_obchody_na_stejnem_kontraktu_si_pozici_rozdeli(self):
+        prvni = await self.engine.start_flow(
+            FlowRequest(symbol="AAPL", entry_price=232.0, profit_target=235.0, quantity=2)
+        )
+        druhy = await self.engine.start_flow(
+            FlowRequest(symbol="AAPL", entry_price=232.0, profit_target=235.0, quantity=1)
+        )
+        self.ib.fill(prvni.entry_trade, 2, 3.10)
+        self.ib.fill(druhy.entry_trade, 1, 3.10)
+        await self.engine._tick()
+        await self.engine._tick()
+        self.ib.held_positions[OPTION_CONID] = 3
+
+        novy = FlowEngine(self.cfg, self.ib)
+        await novy.restore()
+
+        self.assertEqual(novy.flows[prvni.id].filled_quantity, 2)
+        self.assertEqual(novy.flows[druhy.id].filled_quantity, 1)
+        self.assertEqual(novy.unmanaged, {})
+
+    async def test_kusy_navic_se_hlidaji_prubezne(self):
+        flow = await self.engine.start_flow(
+            FlowRequest(symbol="AAPL", entry_price=232.0, profit_target=235.0, quantity=2)
+        )
+        await self.nakup(flow)
+        self.ib.held_positions[OPTION_CONID] = 2
+        self.engine._unmanaged_checked = 0.0
+        await self.engine._tick()
+        self.assertEqual(self.engine.unmanaged, {})
+
+        # Obchodník za běhu ručně dokoupí jeden kus téhož kontraktu
+        self.ib.held_positions[OPTION_CONID] = 3
+        self.engine._unmanaged_checked = 0.0
+        await self.engine._tick()
+        self.assertEqual(self.engine.unmanaged[OPTION_CONID].quantity, 1)
+
+    async def test_vyplneni_nakupu_pred_zpracovanim_nehlasi_kusy_navic(self):
+        # TWS zvýší pozici dřív, než aplikace vyplnění nákupu zpracuje
+        await self.engine.start_flow(
+            FlowRequest(symbol="AAPL", entry_price=232.0, profit_target=235.0, quantity=2)
+        )
+        self.ib.held_positions[OPTION_CONID] = 2
+        pozice = await self.ib.positions()
+        self.assertEqual(self.engine._unmanaged_positions(pozice), {})
 
 
 class TestNedostupnychPozic(ZakladObnovy):

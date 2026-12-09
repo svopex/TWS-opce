@@ -25,6 +25,7 @@ from .ib_service import (
     order_quantity,
     order_ref,
     parse_order_ref,
+    reported_filled_quantity,
     valid_price,
 )
 from .models import (
@@ -53,7 +54,6 @@ MODIFIABLE_ORDER_STATES = ("PreSubmitted", "Submitted")
 # jen MODIFIABLE_ORDER_STATES - tržní prodej zadaný předčasně by se s takovým
 # příkazem sečetl a prodal by víc kusů, než pozice drží.
 SETTLED_ORDER_STATES = DEAD_ORDER_STATES + ("Filled",)
-
 # Kolik strike cen poblíž cíle se nejvýše zkusí ověřit v TWS, než se to vzdá
 MAX_STRIKE_ATTEMPTS = 8
 
@@ -4006,13 +4006,16 @@ class FlowEngine:
             flow for flow in self.flows.values() if flow.state.is_active and flow not in ulozene
         ]
 
+        # Pozice na účtu, které si obnovované obchody ještě nenárokovaly
+        volne = dict(pozice)
+
         for flow in k_overeni:
             # Ukončené obchody se jen vrátí do přehledu, nic se u nich neověřuje
             if not flow.state.is_active:
                 self.flows[flow.id] = flow
                 continue
             try:
-                await self._restore_flow(flow, prikazy, pozice)
+                await self._restore_flow(flow, prikazy, volne)
             except Exception as exc:
                 log.exception("Obchod %s se nepodařilo obnovit.", flow.id)
                 flow.set_state(FlowState.ERROR, f"Obnova obchodu selhala: {exc}")
@@ -4023,7 +4026,7 @@ class FlowEngine:
 
         # Příkazy se značkou aplikace, které v uloženém stavu nejsou,
         # se dohledají přímo v TWS - záchrana pro případ ztráty souboru
-        await self._adopt_orphans(prikazy, pozice)
+        await self._adopt_orphans(prikazy, volne)
 
         # Pozice, ke kterým se nepodařilo přiřadit obchod, jsou bez dozoru aplikace
         self._warn_unmanaged(pozice)
@@ -4049,16 +4052,49 @@ class FlowEngine:
         k obchodu přiřadit. Aplikace k nim proto sama nic nezadává, protože
         nezná původní PT ani SL, a nechává rozhodnutí na obchodníkovi.
         """
-        rizene = {
-            flow.option_conid
-            for flow in self.flows.values()
-            if flow.state.is_active and flow.option_conid
-        }
-        for conid, info in pozice.items():
-            if conid in rizene:
-                continue
+        for conid, info in self._unmanaged_positions(pozice).items():
             self.unmanaged[conid] = info
             self.log_event(f"POZOR: {self.unmanaged_text(info)}")
+
+    def _flow_quantity_bound(self, flow: Flow) -> int:
+        """
+        Kolik kusů svého kontraktu může obchod právě držet.
+
+        Horní odhad: vedle držených kusů zahrnuje i nevyplněný zbytek nákupu,
+        dokud se nákup může vyplnit. Pozice v TWS se totiž může zvýšit dřív,
+        než aplikace vyplnění zpracuje, a kontrola by jinak krátce hlásila
+        vlastní kusy jako cizí. Prodej naopak pozici jen snižuje, ten
+        upozornění vyvolat nemůže.
+        """
+        drzeno = (
+            max(flow.held_quantity - flow.main_sold_quantity, 0) if flow.has_position else 0
+        )
+        if flow.state.is_before_entry or self._order_live(flow.entry_trade):
+            drzeno += max(flow.quantity - flow.filled_quantity, 0)
+        return drzeno
+
+    def _unmanaged_positions(self, pozice: dict) -> dict[int, PositionInfo]:
+        """
+        Vybere z pozic na účtu kusy, které aplikace neřídí.
+
+        Kontrakt bez běžícího obchodu se hlásí celý. Na kontraktu s obchodem
+        se hlásí jen kusy navíc oproti tomu, co obchody drží - typicky ruční
+        nákup téhož kontraktu v TWS; vrácená pozice pak nese právě tento počet.
+        """
+        rizene: dict[int, int] = {}
+        for flow in self.flows.values():
+            if flow.state.is_active and flow.option_conid:
+                rizene[flow.option_conid] = (
+                    rizene.get(flow.option_conid, 0) + self._flow_quantity_bound(flow)
+                )
+
+        nalezene: dict[int, PositionInfo] = {}
+        for conid, info in pozice.items():
+            if conid not in rizene:
+                nalezene[conid] = info
+            elif (navic := info.quantity - rizene[conid]) > 0:
+                nalezene[conid] = replace(info, quantity=navic)
+        return nalezene
 
     async def _adopt_orphans(self, prikazy: dict, pozice: dict) -> None:
         """
@@ -4259,11 +4295,46 @@ class FlowEngine:
         flow.exit_sl_trade = prikazy.get(order_ref(flow.id, "exitsl"))
         flow.runner_trade = prikazy.get(order_ref(flow.id, "runner"))
         flow.runner_sl_trade = prikazy.get(order_ref(flow.id, "runnersl"))
+        # Nárokované kusy se z volných pozic odečtou, aby je nedostal ještě
+        # další obchod na tomtéž kontraktu
         info = pozice.get(option.conId)
-        drzeno = int(info.quantity) if info else 0
+        na_uctu = int(info.quantity) if info else 0
+        drzeno = self._owned_quantity(flow, na_uctu)
+        if info is not None and drzeno > 0:
+            pozice[option.conId] = replace(info, quantity=info.quantity - drzeno)
 
         self._restore_state(flow, drzeno)
         self.log_event(f"{flow.id}: obnoveno - {flow.state.label}. {flow.message}")
+
+    def _owned_quantity(self, flow: Flow, na_uctu: int) -> int:
+        """
+        Kolik kusů z pozice na účtu patří obnovovanému obchodu.
+
+        Pozice v TWS je součet za celý kontrakt včetně ručních nákupů, a během
+        výpadku se mohlo prodávat. Obchodu proto patří menší z čísel: pozice
+        na účtu a vlastní nákup (uložený stav, nebo dovyplněný příkaz v TWS)
+        bez prodaných kusů. Nelze-li vlastní nákup zjistit, rozhoduje pozice
+        na účtu - nakoupený obchod by jinak zůstal bez zajištění.
+
+        flow - obnovovaný obchod se spárovaným nákupním příkazem
+        na_uctu - kolik kusů kontraktu účet drží a žádný obchod si je nevzal
+        """
+        vstup = flow.entry_trade
+        koupeno = max(flow.filled_quantity, reported_filled_quantity(vstup))
+        # Stav ze starší verze nesl jen nákupní cenu - jako held_quantity
+        # se pak počítá se zadaným množstvím
+        if koupeno <= 0 and flow.fill_price is not None:
+            koupeno = flow.quantity
+
+        if koupeno <= 0:
+            # Nákupní příkaz je v trhu a nic nevyplnil - pozice na kontraktu
+            # je cizí (stav živého příkazu by vyplněné kusy ukázal)
+            if self._order_live(vstup):
+                return 0
+            return max(na_uctu, 0)
+
+        vlastni = koupeno - flow.main_sold_quantity - flow.runner_sold_quantity
+        return max(min(na_uctu, vlastni), 0)
 
     def _restore_state(self, flow: Flow, drzeno: int) -> None:
         """
@@ -4279,8 +4350,9 @@ class FlowEngine:
 
         # Pozice je otevřená - rozhoduje stav prodejních příkazů obou částí
         if drzeno > 0:
-            # Závazné je držené množství v TWS; už prodané kusy se přičtou,
-            # aby hlavní část, runner i otevřené množství vycházely správně
+            # Závazné je držené množství obchodu (viz _owned_quantity); už
+            # prodané kusy se přičtou, aby hlavní část, runner i otevřené
+            # množství vycházely správně
             flow.filled_quantity = drzeno + flow.main_sold_quantity + flow.runner_sold_quantity
 
             # Rozdělané uzavírání trhem pokračuje. Podmíněné příkazy, na jejichž
@@ -4422,17 +4494,13 @@ class FlowEngine:
         pozice = await self.ib.positions()
         if pozice is None:
             return
-        rizene = {
-            flow.option_conid
-            for flow in self.flows.values()
-            if flow.state.is_active and flow.option_conid
-        }
-        nalezene = {conid: info for conid, info in pozice.items() if conid not in rizene}
+        nalezene = self._unmanaged_positions(pozice)
 
-        # Do průběhu se hlásí jen změna, aby se log nezaplnil stejnou hláškou
-        if nalezene.keys() != self.unmanaged.keys():
+        # Do průběhu se hlásí jen změna, aby se log nezaplnil stejnou hláškou.
+        # Změnou je i jiný počet kusů navíc na kontraktu s obchodem
+        if nalezene != self.unmanaged:
             for conid, info in nalezene.items():
-                if conid not in self.unmanaged:
+                if self.unmanaged.get(conid) != info:
                     self.log_event(f"POZOR: {self.unmanaged_text(info)}")
             self.unmanaged = nalezene
             self._notify()
@@ -4447,11 +4515,18 @@ class FlowEngine:
         (jiný strike nebo expiraci) - to bývá zdrojem nedorozumění, proto se
         na to upozorní výslovně.
         """
-        jine = [
-            flow
-            for flow in self.flows.values()
-            if flow.state.is_active and flow.symbol == info.symbol
-        ]
+        aktivni = [flow for flow in self.flows.values() if flow.state.is_active]
+
+        # Kusy navíc na kontraktu, který obchod řídí - obchod hlídá jen své
+        stejne = [flow.id for flow in aktivni if flow.option_conid == info.conid]
+        if stejne:
+            return (
+                f"{info.label}: {int(info.quantity)} ks navíc oproti obchodu "
+                f"{', '.join(stejne)} je bez zajištění a aplikace je neřídí "
+                f"(obchod hlídá jen kusy, které sám koupil). Zkontrolujte je v TWS."
+            )
+
+        jine = [flow for flow in aktivni if flow.symbol == info.symbol]
         popis = (
             f"{info.label} ({int(info.quantity)} ks) je bez zajištění "
             f"a aplikace ji neřídí."

@@ -14,7 +14,7 @@ from nicegui import app, ui
 from . import calc, widgets
 from .config import AppConfig
 from .engine import FlowEngine, Preview
-from .ib_service import IBService
+from .ib_service import IBService, PositionInfo
 from .import_dialog import ImportDialog, PohledImportu
 from .models import (
     MODE_PREMIUM,
@@ -386,9 +386,9 @@ class TradingUI:
         # se PT a SL rozešly, kdykoliv příprava vybere jiný strike (a s ním
         # jinou cenu opce), než z jakého se procenta převáděla
         self.premium_used: float | None = None
-        # Naposledy zobrazené pozice bez dozoru; None znamená, že pruh ještě nebyl
-        # vykreslen - prázdná množina je platný stav a nesmí se s tím zaměnit
-        self.last_unmanaged: set[int] | None = None
+        # Naposledy zobrazené pozice bez dozoru; None znamená, že pruh ještě
+        # nebyl vykreslen - prázdný slovník je platný stav a nesmí se s tím zaměnit
+        self.last_unmanaged: dict[int, PositionInfo] | None = None
         # Zámek proti mazání polí při programovém nastavení režimu PT/SL
         self._modes_locked: bool = False
 
@@ -2359,10 +2359,12 @@ class TradingUI:
     def _refresh_warning(self) -> None:
         """Zobrazí upozornění na opční pozice, které aplikace neřídí."""
         pozice = self.engine.unmanaged
-        # Pruh se překresluje jen při změně, aby se obsah zbytečně nezahazoval
-        if set(pozice) == self.last_unmanaged:
+        # Pruh se překresluje jen při změně, aby se obsah zbytečně nezahazoval.
+        # Porovnávají se celé záznamy včetně počtu kusů; kopie je nutná, engine
+        # slovník při obnově doplňuje na místě
+        if pozice == self.last_unmanaged:
             return
-        self.last_unmanaged = set(pozice)
+        self.last_unmanaged = dict(pozice)
 
         self.warning_bar.clear()
         self.warning_bar.set_visibility(bool(pozice))

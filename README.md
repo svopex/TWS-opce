@@ -982,7 +982,10 @@ Aplikace průběžně kontroluje opční pozice na účtu a na ty, ke kterým ne
 v průběhu. Běží-li přitom obchod na stejném tickeru, upozornění výslovně uvede,
 že se týká **jiného kontraktu** — jinak snadno vznikne dojem, že je pozice
 pod dozorem, přestože obchod míří na jiný strike nebo expiraci. Sama k nim
-nic nezadává — nezná jejich PT ani SL. Interval kontroly
+nic nezadává — nezná jejich PT ani SL. Na kontraktu, který obchod řídí,
+upozorní na **kusy navíc** — typicky ruční nákup téhož kontraktu (stejný
+symbol, expirace, strike i typ opce) v TWS. Obchod hlídá jen kusy, které sám
+koupil, ruční se mu nepřipočtou ani po restartu. Interval kontroly
 je `engine.unmanaged_check_sec` (výchozí 30 s); `0` vypne průběžnou kontrolu,
 při startu a po každém připojení k TWS však proběhne vždy.
 
@@ -1563,9 +1566,24 @@ v souboru:
 Zajištění se posuzuje po částech pozice zvlášť: hlavní část, která už je
 prodaná, ani část právě uzavíraná trhem žádné nepotřebují, takže se kvůli
 nim nesahá na zdravé příkazy té druhé. Vyplněný příkaz se přitom za živý
-nepovažuje — prodal, co měl, a v trhu po něm nic nezůstalo. Kolik kusů
-se má zajistit, říká **pozice v TWS**, ne nákupní příkaz: po restartu
-uprostřed rozprodávání bývá nižší.
+nepovažuje — prodal, co měl, a v trhu po něm nic nezůstalo.
+
+Kolik kusů obchod drží, je **menší z dvou čísel**: pozice v TWS a vlastní
+nákup obchodu bez už prodaných kusů. Vlastní nákup se bere z uloženého stavu
+a z nákupního příkazu se značkou (i dokončeného), podle toho, co je vyšší.
+Pozice v TWS je totiž součet za celý kontrakt:
+
+| Situace | Pozice v TWS | Vlastní kusy | Obchod drží |
+| --- | --- | --- | --- |
+| ručně dokoupené kusy téhož kontraktu | 5 | 3 | 3 — zbylé 2 ks ohlásí jako neřízené |
+| prodej během výpadku (ručně nebo prodejním příkazem) | 1 | 3 | 1 — nezadá prodej na víc kusů, než účet drží |
+| beze změny | 3 | 3 | 3 |
+
+Běží-li na kontraktu víc obchodů, rozdělí se pozice mezi ně a žádný si ji
+nenárokuje celou. Čeká-li nákupní příkaz v trhu bez vyplnění, pozice na
+kontraktu se obchodu nepřipíše vůbec. Nelze-li vlastní nákup zjistit (TWS
+vrátil vyplněný příkaz bez značky a uložený stav chybí), rozhoduje pozice
+v TWS.
 
 Aby aplikace své příkazy poznala, značkuje je v poli `orderRef` zápisem
 `TWSOPCE:<obchod>:entry`, `:exit`, resp. `:runner`; druhý příkaz dvojice
