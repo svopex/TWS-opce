@@ -877,9 +877,11 @@ Stav hlášení se neukládá, takže restart aplikace po čase rušení hláše
 „bez otevřených opcí" pošle znovu. Nepodaří-li se zprávu doručit, zapíše
 se do *Průběhu* důvod, který vrátil Telegram (např. `chat not found`).
 
-Tlačítko **Telegram** v hlavičce vedle *Připojit / Odpojit* pošle testovací
-zprávu. Funguje i s vypnutou publikací, takže napojení jde ověřit dřív, než
-se hlášení zapnou; výsledek ukáže oznámení i panel *Průběh*.
+Tlačítko **Nastavení** v hlavičce vlevo od *Připojit / Odpojit* otevře popup
+se stavem napojení na Telegram a tlačítkem *Odeslat testovací zprávu*.
+Test funguje i s vypnutou publikací, takže napojení jde ověřit dřív, než se
+hlášení zapnou; výsledek ukáže oznámení i panel *Průběh*. Údaje bota
+a chatu se mění v `config.yaml`, popup je jen zobrazuje.
 
 ### Odpočet do otevření trhu
 

@@ -687,8 +687,8 @@ ui:
 #      pokud jste botovi po jeho založení nenapsali, nebo pokud už zprávy
 #      vyzvedl jiný program - pak pošlete botovi novou zprávu a stránku
 #      načtěte znovu.
-#   4. Spusťte aplikaci a tlačítkem "Telegram" v hlavičce (vedle Připojit /
-#      Odpojit) pošlete testovací zprávu. Test funguje i s vypnutou
+#   4. Spusťte aplikaci, v hlavičce otevřete "Nastavení" (vlevo od
+#      Připojit / Odpojit) a pošlete testovací zprávu. Test funguje i s vypnutou
 #      publikací, takže napojení lze ověřit dřív, než hlášení zapnete.
 #   5. Funguje-li test, nastavte publish_to_telegram: true a aplikaci
 #      restartujte.

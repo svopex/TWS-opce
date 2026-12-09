@@ -406,6 +406,9 @@ class TradingUI:
         self.report_dialog = ReportDialog(self.cfg, self.engine, self.vzhled)
         self.report_dialog.build()
 
+        # Popup s nastavením se staví jednou; tlačítko v hlavičce jej jen otevírá
+        self._build_settings_dialog()
+
         # Pruh s upozorněním na pozice, které aplikace neřídí
         self.warning_bar = ui.row().classes("pruh-varovani")
         self.warning_bar.set_visibility(False)
@@ -478,12 +481,12 @@ class TradingUI:
                 self.oer_label = ui.label().classes("stav-oer")
                 with self.oer_label:
                     self.oer_tip = ui.tooltip("")
-                self.connect_button = ui.button("Připojit", on_click=self._toggle_connection).props("flat")
-                # Ověření napojení na Telegram - pošle testovací zprávu
-                # i při vypnuté publikaci hlášení
-                ui.button("Telegram", icon="send", on_click=self._send_telegram_test).props(
+                # Popup s nastavením (zatím napojení na Telegram) - vlevo od
+                # tlačítka spojení
+                ui.button("Nastavení", icon="settings", on_click=lambda: self.settings_dialog.open()).props(
                     "flat"
-                ).tooltip("Odeslat testovací zprávu do Telegramu")
+                )
+                self.connect_button = ui.button("Připojit", on_click=self._toggle_connection).props("flat")
             # Poplach přes celou šířku hlavičky: naplánované zadání čeká, ale
             # TWS není připojen. Hlavička zůstává nahoře i při posunuté
             # stránce, takže pruh nejde přehlédnout
@@ -967,6 +970,33 @@ class TradingUI:
                 ui.notify("Spojení s TWS navázáno.", type="positive")
         except Exception as exc:
             ui.notify(f"Spojení se nezdařilo: {exc}", type="negative")
+
+    def _build_settings_dialog(self) -> None:
+        """
+        Popup s nastavením. Ukazuje stav napojení na Telegram ze souboru
+        config.yaml a tlačítkem posílá testovací zprávu - i při vypnuté
+        publikaci hlášení, aby šlo napojení ověřit dřív, než se zapne.
+        Nastavení se mění v config.yaml a za běhu se nemění, proto se popup
+        staví jen jednou a obsah se nepřepočítává.
+        """
+        # Vzhled sdílí s ostatními malými dialogy (dialog-pozice)
+        with ui.dialog() as dialog, ui.card().classes("dialog-pozice dialog-nastaveni"):
+            ui.label("Nastavení").classes("dialog-nadpis")
+            ui.label("Telegram").classes("dialog-sekce")
+            ui.label(self.engine.telegram.status_text()).classes("dialog-text")
+            ui.label(
+                "Údaje bota a chatu se zadávají v sekci telegram na konci config.yaml, "
+                "kde je i návod, jak bota v Telegramu založit."
+            ).classes("dialog-text")
+            with ui.row().classes("dialog-tlacitka"):
+                ui.button(
+                    "Odeslat testovací zprávu",
+                    icon="send",
+                    on_click=self._send_telegram_test,
+                ).props("color=primary")
+                ui.space()
+                ui.button("Zavřít", on_click=dialog.close).props("flat")
+        self.settings_dialog = dialog
 
     async def _send_telegram_test(self) -> None:
         """Pošle testovací zprávu do Telegramu a výsledek ukáže v rozhraní."""

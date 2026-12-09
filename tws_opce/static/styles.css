@@ -180,6 +180,21 @@
   width: 100%;
 }
 
+/* --- Popup s nastavením - rozšiřuje .dialog-pozice jen o odlišnosti --- */
+.dialog-nastaveni {
+  width: 100%;
+}
+
+.dialog-nastaveni .dialog-sekce {
+  font-size: 0.92rem;
+  font-weight: 600;
+  margin-top: 4px;
+}
+
+.dialog-nastaveni .dialog-tlacitka {
+  align-items: center;
+}
+
 /* --- Stav uzavírání pozice --- */
 .stav-uzavira {
   background-color: #ffedd5;

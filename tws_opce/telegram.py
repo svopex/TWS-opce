@@ -75,6 +75,14 @@ class TelegramNotifier:
         if self.on_error is not None:
             self.on_error(popis)
 
+    def status_text(self) -> str:
+        """Stav napojení podle konfigurace - pro rozhraní i testovací zprávu."""
+        if not self.configured:
+            return "Nenastaveno - v config.yaml chybí telegram.bot_token nebo telegram.telegram_chat_id."
+        if self.enabled:
+            return f"Hlášení se posílají do chatu {self.cfg.chat_id}."
+        return f"Hlášení jsou VYPNUTÁ (publish_to_telegram: false), chat {self.cfg.chat_id}."
+
     async def send_test(self) -> str | None:
         """
         Pošle testovací zprávu bez ohledu na publish_to_telegram.
@@ -83,11 +91,9 @@ class TelegramNotifier:
         Vrací None při úspěchu, jinak popis chyby pro rozhraní.
         """
         if not self.configured:
-            return "v konfiguraci chybí telegram.bot_token nebo telegram.telegram_chat_id"
-        stav = "zapnutá" if self.cfg.publish_to_telegram else "VYPNUTÁ (publish_to_telegram: false)"
+            return self.status_text()
         return await self.deliver(
-            f"🔔 TWS opce: testovací zpráva - napojení na Telegram funguje.\n"
-            f"Publikace hlášení je {stav}."
+            f"🔔 TWS opce: testovací zpráva - napojení na Telegram funguje.\n{self.status_text()}"
         )
 
     async def deliver(self, text: str) -> str | None:
