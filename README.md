@@ -844,6 +844,43 @@ Výchozí stav funkce určuje `trading.pending_cancel_enabled` (v šabloně
 zapnuto); stejně jako u uzavírání ji tlačítko vedle odpočtu vypne i zapne
 za běhu a vypnutá se hlásí jako zšedlé *Rušení čekajících obchodů vypnuto*.
 
+### Hlášení do Telegramu
+
+Aplikace umí posílat do Telegramu hlášení o stavu obchodního dne (sekce
+`telegram` na konci `config.yaml`, kde je i podrobný návod, jak bota
+v Telegramu založit a zjistit id chatu). Ve výchozím stavu je vypnuté
+(`publish_to_telegram: false`); zapnutí vyžaduje vyplněný `bot_token`
+i `telegram_chat_id`, jinak aplikace konfiguraci odmítne.
+
+* **Bez otevřených opcí.** Jakmile v obchodní den nastane čas rušení
+  čekajících obchodů (`trading.pending_cancel_time`, v pátek
+  `trading.pending_cancel_time_friday`), aplikace ohlásí, zda už účet nedrží
+  žádné opce. Běží-li ještě obchody s pozicí, přijde jednou zpráva s jejich
+  výčtem a hlášení „bez otevřených opcí" dorazí až po uzavření posledního
+  z nich, i kdyby to bylo po zavření burzy. Za otevřené opce se počítají
+  i pozice na účtu, které aplikace neřídí ([Pozice bez dozoru](#pozice-bez-dozoru)).
+  Čekající obchody, které se právě ruší, se mezi otevřené opce nepočítají,
+  hlášení ale počká na jejich konec — nákup se ještě mohl vyplnit. Hlášení
+  přiloží souhrn dne (počet uzavřených obchodů a výsledek po provizích).
+  Čas se bere bez ohledu na to, zda je rušení čekajících obchodů zapnuté.
+* **Kontrola uzavření před koncem burzy.** `telegram.close_alert_minutes_before`
+  minut před zavřením burzy (výchozí 5, tedy uvnitř uzavíracího okna
+  `trading.auto_close_minutes_before`) aplikace ověří, že automatické
+  uzavření opravdu uzavřelo všechny pozice. Zbývá-li některá otevřená, nebo
+  nemá-li aplikace spojení s TWS, přijde důrazné upozornění s výčtem pozic
+  a výzvou k ručnímu uzavření; je-li vše uzavřené, krátké potvrzení.
+  Kontrola proběhne jen tehdy, běží-li aplikace v daném okamžiku (nejpozději
+  do 10 minut po něm), a při vypnutém automatickém uzavírání se neprovádí.
+
+Obě hlášení se posílají jednou za den a zapisují se i do panelu *Průběh*.
+Stav hlášení se neukládá, takže restart aplikace po čase rušení hlášení
+„bez otevřených opcí" pošle znovu. Nepodaří-li se zprávu doručit, zapíše
+se do *Průběhu* důvod, který vrátil Telegram (např. `chat not found`).
+
+Tlačítko **Telegram** v hlavičce vedle *Připojit / Odpojit* pošle testovací
+zprávu. Funguje i s vypnutou publikací, takže napojení jde ověřit dřív, než
+se hlášení zapnou; výsledek ukáže oznámení i panel *Průběh*.
+
 ### Odpočet do otevření trhu
 
 Mimo obchodní hodiny ukazuje hlavička odpočet do nejbližšího otevření burzy.
@@ -1489,7 +1526,10 @@ Vše podstatné je v `config.yaml` (podrobné komentáře u každé položky):
   pozic bez dozoru a obnova velikosti účtu,
 * `state` — ukládání stavu obchodů,
 * `ui` — adresa a port rozhraní, tempo překreslování, měření odezvy, výchozí
-  vzhled (světlý, tmavý, podle systému) a délka provozního logu.
+  vzhled (světlý, tmavý, podle systému) a délka provozního logu,
+* `telegram` — hlášení do Telegramu: token bota, id chatu, zapnutí
+  `publish_to_telegram` a okamžik kontroly uzavření pozic
+  `close_alert_minutes_before` (viz [Hlášení do Telegramu](#hlášení-do-telegramu)).
 
 ## Testy
 
@@ -1504,8 +1544,9 @@ příkazů, jejich podmínek a runneru (`tests/test_engine.py`), režimy PT/SL
 na opci (`tests/test_rezimy.py`), dodržení rizika na obchod a posun
 strike (`tests/test_riziko.py`), načítání pozic ze
 souboru (`tests/test_import.py`), souhrn obchodního dne
-(`tests/test_report.py`), obnovu po restartu (`tests/test_obnova.py`)
-a hlídání Order Efficiency Ratio (`tests/test_oer.py`).
+(`tests/test_report.py`), obnovu po restartu (`tests/test_obnova.py`),
+hlídání Order Efficiency Ratio (`tests/test_oer.py`) a hlášení do Telegramu
+(`tests/test_telegram.py`).
 Spojení s TWS není potřeba. Jeden test se přeskočí, není-li v kořeni
 repozitáře vzorový soubor se zadáním dne `2026-08-25.yaml`.
 
@@ -1526,6 +1567,7 @@ tws_opce/
   engine.py              řízení obchodů a monitorovací smyčka
   oer.py                 denní počítadlo Order Efficiency Ratio (zprávy do TWS / vyplnění)
   store.py               ukládání stavu obchodů na disk
+  telegram.py            odesílání hlášení do Telegramu (Bot API)
   importer.py            načtení vstupních pozic ze souboru se zadáním dne
   import_dialog.py       popup formulář hromadného zadání načtených pozic
   report.py              souhrn obchodního dne pro přehled výsledků

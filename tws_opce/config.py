@@ -367,6 +367,38 @@ class UiConfig:
 
 
 @dataclass
+class TelegramConfig:
+    """
+    Hlášení stavu obchodního dne do Telegramu.
+
+    Po čase rušení čekajících obchodů se ohlásí, zda už účet nedrží žádné
+    opce (běží-li ještě obchody, až po uzavření posledního), a před zavřením
+    burzy se důrazně ohlásí pozice, které automatické uzavření nestihlo.
+    """
+
+    # Token bota od @BotFather (tvar "123456789:AA...")
+    bot_token: str = ""
+    # Id chatu, kam bot hlášení posílá (osobní chat kladné číslo, skupina záporné)
+    telegram_chat_id: str | int = ""
+    # Hlavní vypínač hlášení; bez tokenu a id chatu se neposílá nic
+    publish_to_telegram: bool = False
+    # Kolik minut před zavřením burzy se ověří, že automatické uzavření
+    # (trading.auto_close_minutes_before) všechny pozice opravdu uzavřelo.
+    # Musí být menší než auto_close_minutes_before; 0 = ověřit při zavření
+    close_alert_minutes_before: float = 5.0
+
+    @property
+    def token(self) -> str:
+        """Token bota bez okrajových mezer."""
+        return str(self.bot_token).strip()
+
+    @property
+    def chat_id(self) -> str:
+        """Id chatu jako řetězec - YAML ho načte jako číslo."""
+        return str(self.telegram_chat_id).strip()
+
+
+@dataclass
 class AppConfig:
     """
     Kořenová konfigurace aplikace.
@@ -388,6 +420,7 @@ class AppConfig:
     engine: EngineConfig = field(default_factory=EngineConfig)
     state: StateConfig = field(default_factory=StateConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    telegram: TelegramConfig = field(default_factory=TelegramConfig)
 
 
 def _build(cls: type, data: Any, path: str = "") -> Any:
@@ -442,6 +475,8 @@ def load_config(path: str | Path) -> AppConfig:
         engine=_build(EngineConfig, raw.get("engine", {}), "engine"),
         state=_build(StateConfig, raw.get("state", {}), "state"),
         ui=_build(UiConfig, raw.get("ui", {}), "ui"),
+        # Sekce bez jediného vyplněného klíče se v YAML načte jako None
+        telegram=_build(TelegramConfig, raw.get("telegram") or {}, "telegram"),
     )
     validate_config(cfg)
     return cfg
@@ -660,6 +695,27 @@ def validate_config(cfg: AppConfig) -> None:
     # by se jinak vyhodnotil jako tmavý
     if not isinstance(cfg.ui.dark, bool) and cfg.ui.dark != DARK_AUTO:
         problems.append(f"ui.dark musí být true, false nebo {DARK_AUTO}")
+    # Hlášení do Telegramu - zapnutá publikace potřebuje bota i chat
+    if not isinstance(cfg.telegram.publish_to_telegram, bool):
+        problems.append("telegram.publish_to_telegram musí být true nebo false")
+    elif cfg.telegram.publish_to_telegram:
+        if not cfg.telegram.token:
+            problems.append("telegram.bot_token musí být vyplněn, je-li publish_to_telegram zapnuté")
+        if not cfg.telegram.chat_id:
+            problems.append(
+                "telegram.telegram_chat_id musí být vyplněn, je-li publish_to_telegram zapnuté"
+            )
+        # Kontrola uzavření musí padnout dovnitř uzavíracího okna, jinak by
+        # hlásila pozice, které automatické uzavření ještě ani nezačalo prodávat
+        minuty = cfg.telegram.close_alert_minutes_before
+        if minuty < 0 or (
+            cfg.trading.auto_close_minutes_before > 0
+            and minuty >= cfg.trading.auto_close_minutes_before
+        ):
+            problems.append(
+                "telegram.close_alert_minutes_before musí být od 0 do méně než "
+                "trading.auto_close_minutes_before"
+            )
     if cfg.state.enabled and not cfg.state.file:
         problems.append("state.file musí být vyplněn, pokud je ukládání stavu zapnuté")
 

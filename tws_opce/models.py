@@ -89,6 +89,18 @@ def cislo_text(hodnota: float, desetin: int = 2) -> str:
     return f"{hodnota:,.{desetin}f}".replace(",", " ")
 
 
+def penize(hodnota: float | None, znamenko: bool = True) -> str:
+    """
+    Částka v USD pro zobrazení - tisíce oddělené mezerou.
+    Se znaménkem se zobrazují výsledky (aby byl zisk na první pohled patrný),
+    bez něj ceny. Chybějící hodnota je pomlčka.
+    """
+    if hodnota is None:
+        return "-"
+    text = f"{hodnota:+,.2f}" if znamenko else f"{hodnota:,.2f}"
+    return text.replace(",", " ")
+
+
 def sklonuj(pocet: int, jednotne: str, mnozne: str, genitiv: str) -> str:
     """
     Počet se správným tvarem: 1 obchod, 2-4 obchody, 5 a víc obchodů.
@@ -1093,3 +1105,10 @@ class Flow:
         if not self.expiration:
             return self.symbol
         return f"{self.symbol} {self.expiration} {self.right} {self.strike:g}"
+
+
+def kontrakt_text(flow: Flow) -> str:
+    """Popis opčního kontraktu bez tickeru (CALL 20261218 @ 150)."""
+    if not flow.expiration:
+        return "-"
+    return f"{flow.right_label} {flow.expiration} @ {flow.strike:g}"

@@ -21,7 +21,7 @@ from nicegui import ui
 from . import report
 from .config import AppConfig
 from .engine import FlowEngine
-from .models import Flow, FlowState, cislo_text, sklonuj
+from .models import Flow, FlowState, cislo_text, kontrakt_text, penize, sklonuj
 from .vzhled import Vzhled
 
 # Popisky přepínače rozsahu přehledu
@@ -42,18 +42,6 @@ DLAZDICE = (
     ("factor", "Profit factor"),
     ("obchody", "Obchody"),
 )
-
-
-def penize(hodnota: float | None, znamenko: bool = True) -> str:
-    """
-    Částka v USD pro přehled - tisíce oddělené mezerou.
-    Se znaménkem se zobrazují výsledky (aby byl zisk na první pohled patrný),
-    bez něj ceny. Chybějící hodnota je pomlčka.
-    """
-    if hodnota is None:
-        return "-"
-    text = f"{hodnota:+,.2f}" if znamenko else f"{hodnota:,.2f}"
-    return text.replace(",", " ")
 
 
 def penize_s_provizi(cisty: float | None, hruby: float | None) -> str:
@@ -149,13 +137,6 @@ def mez_osy(hodnoty: list[float]) -> tuple[float, float]:
         math.floor((dolni - rezerva) / krok) * krok if dolni < 0 else 0.0,
         math.ceil((horni + rezerva) / krok) * krok if horni > 0 else 0.0,
     )
-
-
-def kontrakt_text(flow: Flow) -> str:
-    """Popis opčního kontraktu bez tickeru - ten stojí ve vlastním sloupci."""
-    if not flow.expiration:
-        return "-"
-    return f"{flow.right_label} {flow.expiration} @ {flow.strike:g}"
 
 
 class ReportDialog:

@@ -479,6 +479,11 @@ class TradingUI:
                 with self.oer_label:
                     self.oer_tip = ui.tooltip("")
                 self.connect_button = ui.button("Připojit", on_click=self._toggle_connection).props("flat")
+                # Ověření napojení na Telegram - pošle testovací zprávu
+                # i při vypnuté publikaci hlášení
+                ui.button("Telegram", icon="send", on_click=self._send_telegram_test).props(
+                    "flat"
+                ).tooltip("Odeslat testovací zprávu do Telegramu")
             # Poplach přes celou šířku hlavičky: naplánované zadání čeká, ale
             # TWS není připojen. Hlavička zůstává nahoře i při posunuté
             # stránce, takže pruh nejde přehlédnout
@@ -962,6 +967,17 @@ class TradingUI:
                 ui.notify("Spojení s TWS navázáno.", type="positive")
         except Exception as exc:
             ui.notify(f"Spojení se nezdařilo: {exc}", type="negative")
+
+    async def _send_telegram_test(self) -> None:
+        """Pošle testovací zprávu do Telegramu a výsledek ukáže v rozhraní."""
+        chyba = await self.engine.telegram.send_test()
+        # Výsledek se ukáže oznámením i v provozním logu
+        if chyba is None:
+            text, typ = "Telegram: testovací zpráva odeslána.", "positive"
+        else:
+            text, typ = f"Telegram: testovací zprávu se nepodařilo odeslat ({chyba}).", "negative"
+        ui.notify(text, type=typ)
+        self.engine.log_event(text)
 
     def _set_loading(self, active: bool, text: str = "Načítám data z TWS…") -> None:
         """Zobrazí, nebo skryje pulzující indikaci probíhajícího načítání."""

@@ -644,3 +644,73 @@ ui:
 
   # Kolik posledních událostí se uchovává v provozním logu.
   log_lines: 300
+
+
+# -----------------------------------------------------------------------------
+# HLÁŠENÍ DO TELEGRAMU
+# -----------------------------------------------------------------------------
+# Aplikace umí posílat do Telegramu dvě hlášení:
+#
+#   * po čase rušení čekajících obchodů (trading.pending_cancel_time, v pátek
+#     trading.pending_cancel_time_friday), zda už účet nedrží žádné opce.
+#     Běží-li v tu chvíli ještě obchody, přijde jen zpráva, že běží, a hlášení
+#     "bez otevřených opcí" dorazí po uzavření posledního z nich,
+#   * kontrolu před zavřením burzy, zda automatické uzavření před koncem
+#     obchodování (trading.auto_close_minutes_before) uzavřelo všechny
+#     pozice - důrazné upozornění, pokud ne, jinak krátké potvrzení.
+#
+# Jak Telegram zprovoznit:
+#
+#   1. V Telegramu otevřete chat s @BotFather (oficiální bot s modrým
+#      odznakem), pošlete mu /newbot a zvolte jméno a uživatelské jméno
+#      bota (musí končit na "bot", např. "moje_opce_bot"). BotFather vrátí
+#      token ve tvaru 123456789:AAH...  -> vložte jej do bot_token.
+#   2. Najděte svého nového bota (podle uživatelského jména), otevřete s ním
+#      chat a pošlete mu libovolnou zprávu, třeba /start. Bot nesmí psát
+#      jako první, proto je tento krok nutný.
+#      Chcete-li hlášení do skupiny, přidejte bota do skupiny a napište
+#      do ní libovolnou zprávu.
+#   3. Zjistěte id chatu přímo v Telegramu:
+#      * Osobní chat: vyhledejte bota @userinfobot, otevřete s ním chat
+#        a pošlete mu /start. Odpoví zprávou, kde je řádek "Id: 123456789"
+#        -> číslo vložte do telegram_chat_id. Je to vaše id uživatele
+#        a zároveň id vašeho soukromého chatu s vlastním botem.
+#      * Skupina: přidejte do skupiny kromě svého bota i @userinfobot
+#        (nebo @RawDataBot), ten do ní napíše id skupiny - záporné číslo,
+#        např. -1001234567890. Pak jej ze skupiny zase odeberte.
+#      @userinfobot ani @RawDataBot nejsou oficiální boti Telegramu, zjistí
+#      ale jen id, které jim sami ukážete. Token svého bota jim nikdy
+#      neposílejte.
+#      Náhradní cesta přes prohlížeč: otevřete (místo <TOKEN> dosaďte token
+#      z bodu 1) https://api.telegram.org/bot<TOKEN>/getUpdates a v odpovědi
+#      najděte "chat":{"id":123456789,...}. Bývá prázdná ("result":[]),
+#      pokud jste botovi po jeho založení nenapsali, nebo pokud už zprávy
+#      vyzvedl jiný program - pak pošlete botovi novou zprávu a stránku
+#      načtěte znovu.
+#   4. Spusťte aplikaci a tlačítkem "Telegram" v hlavičce (vedle Připojit /
+#      Odpojit) pošlete testovací zprávu. Test funguje i s vypnutou
+#      publikací, takže napojení lze ověřit dřív, než hlášení zapnete.
+#   5. Funguje-li test, nastavte publish_to_telegram: true a aplikaci
+#      restartujte.
+#
+# Token bota je heslo - kdo ho zná, může jménem bota posílat zprávy.
+# Nesdílejte jej a config.yaml nedávejte do verzovacího systému.
+# -----------------------------------------------------------------------------
+telegram:
+  # Token bota od @BotFather. Doporučeno zapsat v uvozovkách.
+  bot_token: ""
+
+  # Id chatu, kam bot hlášení posílá (viz bod 3 návodu výše).
+  telegram_chat_id: ""
+
+  # true = hlášení se posílají. Vyžaduje vyplněný bot_token
+  # i telegram_chat_id, jinak aplikace odmítne konfiguraci načíst.
+  publish_to_telegram: false
+
+  # Kolik minut před zavřením burzy se ověří, že automatické uzavření
+  # opravdu uzavřelo všechny pozice. Nejsou-li uzavřené, přijde důrazné
+  # upozornění, jinak krátké potvrzení, že je vše uzavřeno. Kontrola padne dovnitř uzavíracího okna, aby po ní ještě
+  # zbyl čas pozice uzavřít ručně. Musí být menší než
+  # trading.auto_close_minutes_before; 0 = ověřit až při zavření burzy.
+  # Při vypnutém automatickém uzavírání se nekontroluje.
+  close_alert_minutes_before: 5

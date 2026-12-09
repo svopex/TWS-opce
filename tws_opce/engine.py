@@ -11,11 +11,11 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import calc, store
+from . import calc, report, store
 from .config import AppConfig
 from .ib_service import (
     IBService,
@@ -35,7 +35,11 @@ from .models import (
     FlowRequest,
     FlowState,
     format_countdown,
+    kontrakt_text,
+    penize,
+    sklonuj,
 )
+from .telegram import TelegramNotifier
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +70,15 @@ MARKET_SELL_MAX_ATTEMPTS = 5
 # smyčka stojí. Běžný průchod trvá zlomky sekundy, delší dotazy do TWS mají
 # limit REQUEST_TIMEOUT_SEC - půl minuty už znamená, že něco uvázlo
 STALL_ALARM_SEC = 30.0
+
+# Jak dlouho po okamžiku kontroly uzavření pozic před koncem burzy
+# (telegram.close_alert_minutes_before) ji ještě lze provést - aplikace
+# spuštěná později by jinak hlásila výsledek kontroly, která neproběhla včas
+CLOSE_CHECK_WINDOW = timedelta(minutes=10)
+
+# Fáze hlášení "bez otevřených opcí" (FlowEngine._flat_report_phase)
+FLAT_WAITING = "waiting"
+FLAT_ANNOUNCED = "announced"
 
 
 @dataclass
@@ -257,6 +270,18 @@ class FlowEngine:
         # po přepočtu nevešly do rizika (klíč = id obchodu). Dotazy do TWS
         # trvají sekundy, proto běží mimo monitorovací smyčku
         self._risk_tasks: dict[str, asyncio.Task] = {}
+        # Hlášení stavu obchodního dne do Telegramu. Nepovedené odeslání se
+        # promítne do provozního logu, aby obchodník věděl, že zpráva nedošla
+        self.telegram = TelegramNotifier(cfg.telegram, on_error=self.log_event)
+        # Hlášení "bez otevřených opcí" po čase rušení čekajících obchodů:
+        # den burzy, pro který už bylo hlášení zahájeno, a jeho fáze - None
+        # (nečeká se), FLAT_WAITING (čeká se na uzavření obchodů) nebo
+        # FLAT_ANNOUNCED (čeká se a zpráva o běžících obchodech už odešla)
+        self._flat_report_day: date | None = None
+        self._flat_report_phase: str | None = None
+        # Den burzy, pro který už proběhla kontrola, že automatické uzavření
+        # před koncem obchodování opravdu uzavřelo všechny pozice
+        self._close_alarm_day: date | None = None
 
     # ------------------------------------------------------------------
     # Pomocné
@@ -341,6 +366,10 @@ class FlowEngine:
         if self._task is None or self._task.done():
             return None
         return time.monotonic() - (self._last_tick or self._started_at)
+
+    def _active_flows(self) -> list[Flow]:
+        """Všechny obchody, které ještě vyžadují pozornost monitoringu."""
+        return [flow for flow in self.flows.values() if flow.state.is_active]
 
     def active_flows_for(self, symbol: str) -> list[Flow]:
         """Aktivní flow daného tickeru - nejvýše jedno pro každý směr (CALL a PUT)."""
@@ -3752,7 +3781,15 @@ class FlowEngine:
         if not self.pending_cancel_on:
             return None
 
-        ted = self._exchange_now()
+        return self._pending_cancel_window(self._exchange_now())
+
+    def _pending_cancel_window(self, ted: datetime) -> float | None:
+        """
+        Odpočet do okna rušení čekajících obchodů bez ohledu na přepínač.
+
+        Sdílí jej rušení čekajících obchodů i hlášení do Telegramu, které
+        se časuje stejně, ať je rušení zapnuté, nebo ne.
+        """
         start = self._exchange_time(ted, self.pending_cancel_time(ted))
         return self._window_seconds(ted, start)
 
@@ -3781,6 +3818,157 @@ class FlowEngine:
                 reason=f"Automaticky zrušeno v {cas} burzovního času, "
                 "příkaz odstraněn z trhu.",
             )
+
+    def _open_position_lines(self, aktivni: list[Flow]) -> list[str]:
+        """
+        Řádky hlášení s obchody a pozicemi, které účet dosud drží.
+
+        Kromě obchodů aplikace se vypíší i opční pozice na účtu, které
+        aplikace neřídí (self.unmanaged) - i to jsou otevřené opce.
+        """
+        radky = []
+        for flow in aktivni:
+            kusy = f", {flow.open_quantity} ks" if flow.open_quantity else ""
+            radky.append(
+                f"• {flow.id} {flow.symbol} {kontrakt_text(flow)} ({flow.state.label}{kusy})"
+            )
+        for info in self.unmanaged.values():
+            radky.append(f"• {info.label} ({int(info.quantity)} ks, mimo aplikaci)")
+        return radky
+
+    def _report(self, text: str) -> None:
+        """Zapíše hlášení do provozního logu a pošle je do Telegramu."""
+        self.log_event(text)
+        self.telegram.send(text)
+
+    def _report_flat_book(self) -> None:
+        """
+        Po čase rušení čekajících obchodů ohlásí, zda už účet nedrží opce.
+
+        Hlášení se zahájí jednou za obchodní den, jakmile začne okno rušení
+        čekajících obchodů (pending_cancel_time, v pátek
+        pending_cancel_time_friday) - nezávisle na tom, zda je rušení
+        zapnuté. Drží-li účet v tu chvíli pozice, odejde jen zpráva, že
+        obchody stále běží, a hlášení "bez otevřených opcí" počká na uzavření
+        posledního z nich (i kdyby to bylo až po zavření burzy). Čekající
+        obchody, které se právě ruší, se mezi otevřené opce nepočítají, ale
+        hlášení na jejich zrušení počká - nákup se ještě mohl vyplnit.
+
+        Volá se jen z připojené a spárované smyčky, takže stav obchodů
+        odpovídá TWS.
+        """
+        if not self.telegram.enabled:
+            return
+
+        # Zahájení hlášení: v obchodní den od času rušení do zavření burzy.
+        # Den se porovná dřív, než se počítá okno - po hlášení se už nepočítá
+        if self._flat_report_phase is None:
+            ted = self._exchange_now()
+            if self._flat_report_day == ted.date() or self._pending_cancel_window(ted) != 0:
+                return
+            self._flat_report_day = ted.date()
+            self._flat_report_phase = FLAT_WAITING
+
+        aktivni = self._active_flows()
+        # Pozdní vyplnění nákupu se dobere, aby se obchod s čerstvou pozicí
+        # nepočítal mezi čekající
+        s_pozici = [flow for flow in aktivni if not self._still_before_entry(flow)]
+
+        # Účet drží opce - ohlásí se jen jednou, pak se tiše čeká na uzavření
+        if s_pozici or self.unmanaged:
+            if self._flat_report_phase != FLAT_ANNOUNCED:
+                self._flat_report_phase = FLAT_ANNOUNCED
+                cas = self.pending_cancel_time()
+                self._report(
+                    "\n".join(
+                        [
+                            f"⏳ TWS opce: po {cas} (čas burzy) účet stále drží otevřené opce:",
+                            *self._open_position_lines(s_pozici),
+                            "Ohlásím, až se uzavře poslední obchod.",
+                        ]
+                    )
+                )
+            return
+
+        # Čekající obchody se teprve ruší - hlásit se bude až po jejich konci
+        if aktivni:
+            return
+
+        uvod = (
+            "✅ TWS opce: poslední obchod uzavřen, účet je bez otevřených opcí."
+            if self._flat_report_phase == FLAT_ANNOUNCED
+            else "✅ TWS opce: účet je bez otevřených opcí."
+        )
+        self._flat_report_phase = None
+        self._report(f"{uvod}\n{self._day_summary_text()}")
+
+    def _day_summary_text(self) -> str:
+        """Jednořádkový souhrn dnešních uzavřených obchodů pro hlášení."""
+        souhrn = report.sestav(
+            list(self.flows.values()), report.ROZSAH_DNES, account_size=self.account_size
+        ).souhrn
+        if not souhrn.uzavrenych_s_vysledkem:
+            return "Dnes žádný obchod nenakoupil."
+        obchody = sklonuj(
+            souhrn.uzavrenych_s_vysledkem,
+            "uzavřený obchod",
+            "uzavřené obchody",
+            "uzavřených obchodů",
+        )
+        return (
+            f"Dnes {obchody} ({souhrn.ziskovych} v zisku, {souhrn.ztratovych} ve ztrátě), "
+            f"výsledek po provizích {penize(souhrn.realizovano_s_provizi)} USD."
+        )
+
+    def _check_close_alarm(self) -> None:
+        """
+        Ověří, že automatické uzavření před koncem burzy uzavřelo všechny
+        pozice. Pozice, které nestihlo, ohlásí důrazně; je-li vše uzavřené,
+        pošle krátké potvrzení.
+
+        Kontrola proběhne jednou za obchodní den v okamžiku
+        close_alert_minutes_before minut před zavřením burzy, tedy uvnitř
+        uzavíracího okna (auto_close_minutes_before), kdy už měly být všechny
+        obchody prodané, ale do zavření ještě zbývá čas na ruční zásah.
+        Volá se na začátku každého průchodu smyčkou, i bez spojení s TWS -
+        právě tehdy uzavření nejspíš selhalo. Vypnuté automatické uzavírání
+        se nekontroluje: pozice pak drží obchodník záměrně.
+        """
+        if not self.telegram.enabled or not self.auto_close_on:
+            return
+
+        ted = self._exchange_now()
+        if not self.is_trading_day(ted) or self._close_alarm_day == ted.date():
+            return
+        minuty = self.cfg.telegram.close_alert_minutes_before
+        kontrola = self._exchange_close(ted) - timedelta(minutes=minuty)
+        # Kontrola proběhne jen v krátkém okně od svého okamžiku; aplikace
+        # spuštěná až večer už hlásit nemá, uzavírání nehlídala
+        if not kontrola <= ted < kontrola + CLOSE_CHECK_WINDOW:
+            return
+        self._close_alarm_day = ted.date()
+
+        aktivni = self._active_flows()
+        bez_tws = not self.ib.connected or not self._synced
+        # Vše uzavřeno - i to se hlásí, aby bylo jisté, že kontrola proběhla
+        if not aktivni and not self.unmanaged and not bez_tws:
+            self._report(
+                f"✅ TWS opce: kontrola {minuty:g} min před zavřením burzy - "
+                "všechny pozice jsou uzavřené."
+            )
+            return
+
+        radky = [
+            "🚨🚨🚨 POZOR, PROBLÉM! 🚨🚨🚨",
+            f"TWS opce: {minuty:g} min před zavřením "
+            "burzy NEJSOU uzavřené všechny pozice, přestože běží automatické uzavření.",
+            *self._open_position_lines(aktivni),
+        ]
+        # Bez spojení s TWS aplikace skutečný stav účtu nezná
+        if bez_tws:
+            radky.append("Aplikace NEMÁ spojení s TWS - stav účtu nelze ověřit!")
+        radky.append("Okamžitě zkontrolujte TWS a pozice uzavřete ručně!")
+        self._report("\n".join(radky))
 
     def _entry_window_block(self) -> str | None:
         """
@@ -3837,6 +4025,10 @@ class FlowEngine:
         Před každým krokem, který čeká na TWS, se zapíše _loop_step, aby
         hlídač smyčky uměl říct, kde uvázla.
         """
+        # Kontrola uzavření pozic před koncem burzy běží i bez spojení a během
+        # obnovy - právě tehdy automatické uzavření nejspíš selhalo
+        self._check_close_alarm()
+
         # Během obnovy se nemonitoruje - příkazy z minulého spojení nejsou platné
         if self._restore_lock.locked():
             return False
@@ -3872,6 +4064,10 @@ class FlowEngine:
         # Krátce před zavřením burzy se běžící obchody automaticky uzavírají
         self._loop_step = "automatické uzavírání pozic"
         await self._auto_close_flows()
+
+        # Po čase rušení čekajících obchodů se hlásí, zda už účet nedrží opce
+        self._loop_step = "hlášení do Telegramu"
+        self._report_flat_book()
 
         # Provize dorazí z TWS až po vyplnění příkazu, proto se dobírají průběžně
         changed = self._sync_commissions()
@@ -4515,7 +4711,7 @@ class FlowEngine:
         (jiný strike nebo expiraci) - to bývá zdrojem nedorozumění, proto se
         na to upozorní výslovně.
         """
-        aktivni = [flow for flow in self.flows.values() if flow.state.is_active]
+        aktivni = self._active_flows()
 
         # Kusy navíc na kontraktu, který obchod řídí - obchod hlídá jen své
         stejne = [flow.id for flow in aktivni if flow.option_conid == info.conid]
