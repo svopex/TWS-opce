@@ -50,6 +50,7 @@ SAVED_FIELDS = (
     # Přepočet po otevření burzy - po restartu se musí vědět, zda ještě čeká
     "refresh_after_open_sec",
     "refresh_after_open_done",
+    "hold_entry",
     # Průběžný přepočet a automatický runner - po restartu musí čekající
     # obchod dál přepočítávat a runner rozdávat podle téže volby
     "refresh_interval_sec",

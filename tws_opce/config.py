@@ -198,7 +198,7 @@ class TradingConfig:
     exchange_timezone: str = "America/New_York"
     # Čas otevření burzy ve formátu HH:MM (v časové zóně burzy). Řídí odpočet
     # v hlavičce, rozlišení obchodních hodin pro kontrolu propásnutého vstupu
-    # a okamžik přepočtu čekajících obchodů po otevření (import.refresh_after_open)
+    # a okamžik přepočtu a zadání obchodů po otevření (import.refresh_after_open_sec)
     exchange_open_time: str = "09:30"
     # Čas zavření burzy ve formátu HH:MM (v časové zóně burzy).
     # Zkrácené obchodní dny (např. před svátky) aplikace nezná.
@@ -245,13 +245,12 @@ class ImportConfig:
     # než SL). Prázdná hodnota se odvodí z trading.sl_to_pt_ratio
     rrr: float | None = None
     sl_spread_compensated: bool | None = None
-    # Přepočet čekajících obchodů po otevření burzy podle živých kotací:
-    # PT (v % prémie), SL i množství se dopočítají znovu ze skutečné prémie
-    # a čekající nákupní příkaz se upraví na místě. Volba jen předvyplní
-    # přepínač v dialogu, u každé dávky ji lze vypnout
-    refresh_after_open: bool = True
-    # Prodleva od otevření burzy v sekundách - v prvních okamžicích jsou
-    # kotace opcí nejširší, přepočet proto chvíli počká
+    # Prodleva od otevření burzy v sekundách. Obchod zadaný před otevřením
+    # (formulářem i dialogem) se do trhu nepošle hned - po prodlevě se mu
+    # PT (v % prémie), SL i množství dopočítají znovu z živých kotací a teprve
+    # pak se zadá nákupní příkaz. V prvních okamžicích jsou kotace opcí
+    # nejširší, proto chvíli počkat. Táž prodleva určuje okamžik naplánovaného
+    # zadání v dialogu. Předvyplní pole Prodleva [s] ve formuláři i v dialogu
     refresh_after_open_sec: float = 60.0
     # Průběžný přepočet čekajících obchodů za otevřené burzy: každých
     # refresh_interval_sec sekund se množství (a s ním PT v % prémie i SL)

@@ -283,13 +283,13 @@ projít.
    aby zadání nezmizelo celé. K odeslání proto stačí vstupní cena a kterákoliv
    z úrovní. Na dopočtu PT strike nezávisí — vybírá se od vstupní ceny.
 
-   **Po otevření trhu přepočítat.** Blok pod přepínači režimů je tatáž
-   volba, jakou má dialog načtení pozic ze souboru (viz
+   **Vstup po otevření trhu – Prodleva [s].** Blok pod přepínači režimů je
+   totéž pole, jaké má dialog načtení pozic ze souboru (viz
    [Načtení pozic ze souboru](#načtení-pozic-ze-souboru)): obchod zadaný
-   před otevřením burzy se po uplynutí prodlevy v poli *Prodleva [s]* jednou
-   přepočítá podle živých kotací. Ve formuláři je výchozí stav vypnuto —
-   slouží hlavně k ručnímu zadání během seance, kde by se přepočet spustil
-   hned; při načtení obchodu, který na přepočet ještě čeká, se volba zapne.
+   před otevřením burzy se do trhu nepošle hned, ale až po uplynutí prodlevy
+   od otevření, přepočítaný podle živých kotací. Obchod zadaný za otevřeného
+   trhu po uplynutí prodlevy jde do trhu hned. Při načtení obchodu se do pole
+   vrátí jeho prodleva.
 
    **Přepočítávat každých [s].** Průběžný přepočet čekajícího obchodu za
    otevřené burzy. Se zaškrtnutou volbou (výchozí stav `import.refresh_interval`,
@@ -300,9 +300,9 @@ projít.
    neruší se). Zároveň srovná **runner** s volbou v následujícím bloku:
    pozice, která na runner dorostla, ho dostane, pozice pod minimem o něj
    přijde. Množství se tedy hýbe **jen** tímto přepočtem a přepočtem po
-   otevření; samotná změna kotací ho nemění. Čeká-li obchod ještě na přepočet
-   po otevření, průběžný běží až po něm — prodleva po otevření chrání před
-   nejširšími kotacemi. Mimo obchodní hodiny se nepřepočítává (bez živých
+   otevření; samotná změna kotací ho nemění. Obchod zadaný před otevřením
+   průběžně přepočítává až po přepočtu po otevření, tedy až je v trhu —
+   prodleva po otevření chrání před nejširšími kotacemi. Mimo obchodní hodiny se nepřepočítává (bez živých
    kotací není z čeho), nakoupený obchod se nemění. Do provozního logu jde
    přepočet jen tehdy, když změnil množství nebo runner; posun PT a SL
    v procentech prémie s každou kotací by log zaplavil, sloupce přehledu
@@ -788,9 +788,12 @@ stejně jako dřív.
 ### Mimo obchodní hodiny
 
 Před otevřením amerického trhu (15:30–22:00 SEČ / SELČ) TWS u opcí neposílá
-BID ani ASK. Bez nich nelze určit limitní cenu, proto obchod zůstane ve stavu
-**Čeká na kotace opce** a příkaz se do trhu zadá automaticky, jakmile kotace
-dorazí. Aplikace v takové situaci záměrně nezadává tržní příkaz, který by se
+BID ani ASK. Obchod zadaný před otevřením proto čeká ve stavu **Čeká na
+otevření** a do trhu jde až po prodlevě od otevření, přepočítaný podle
+živých kotací (viz *Prodleva [s]* v popisu
+[Načtení pozic ze souboru](#načtení-pozic-ze-souboru)). Chybí-li kotace
+i potom, nelze určit limitní cenu: obchod zůstane ve stavu **Čeká na kotace
+opce** a příkaz se do trhu zadá automaticky, jakmile kotace dorazí. Aplikace v takové situaci záměrně nezadává tržní příkaz, který by se
 vyplnil za neznámou cenu. Při nastavení `entry_order_type: MKT` se příkaz
 zadá i bez kotací.
 
@@ -989,6 +992,7 @@ zvyšuje množství jen mimo pásmo necitlivosti (viz výše).
 | Stav | Význam |
 | --- | --- |
 | Připravuje se | obchod se právě zakládá, příkaz ještě není v trhu (přechodný stav) |
+| Čeká na otevření | obchod zadaný před otevřením burzy (nebo dřív, než uplynula *Prodleva [s]* po něm); příkaz není v trhu, zadá se po prodlevě od otevření, přepočítaný podle živých kotací |
 | Před nákupem | příkaz je v trhu a čeká na cenovou podmínku |
 | Blokováno spreadem | spread je nad limitem, příkaz není v trhu |
 | Čeká na kotace opce | z TWS nedorazily BID/ASK (nebo cena podkladu), limitní příkaz zatím nelze zadat |
@@ -1272,31 +1276,43 @@ bez ohledu na množství. Pozice s příliš malým množstvím runner při zalo
 nedostane; obchod se přesto založí a důvod se objeví ve sloupci *Stav*
 i v provozním logu.
 
-**Po otevření trhu přepočítat** řeší zadání připravené před otevřením burzy.
-Mimo obchodní hodiny TWS u opcí neposílá BID ani ASK, takže PT v procentech
+**Prodleva [s]** řeší zadání připravené před otevřením burzy. Mimo
+obchodní hodiny TWS u opcí neposílá BID ani ASK, takže PT v procentech
 prémie, SL i množství vychází z odhadu prémie ze závěrečné ceny — a ten po
-pre-market gapu neplatí. Se zaškrtnutým přepínačem si každý obchod z dávky
-volbu odnese s sebou (dialog může být dávno zavřený) a engine ho po uplynutí
-prodlevy v poli **Prodleva [s]** jednou přepočítá podle živých kotací: PT
-zadané procentem prémie se odvodí znovu z aktuální odhadované nákupní ceny
-opce, PT v USD i na podkladu zůstává, SL a množství se dopočítají stejnými
-kroky jako při přípravě. Příkaz čekající v trhu se upraví na místě (stejné
-orderId), neruší se, takže nevzniká mezera, ve které by vstup utekl.
-Přepočítává se jen obchod, který ještě čeká na vstup; nakoupený se nemění.
+pre-market gapu neplatí. Obchod zadaný před otevřením (nebo dřív, než po
+otevření uplyne prodleva) se proto **do trhu nepošle hned**: založí se ve
+stavu *Čeká na otevření* a prodlevu si odnese s sebou (dialog může být dávno
+zavřený). Po uplynutí prodlevy od otevření ho engine jednou přepočítá podle
+živých kotací — PT zadané procentem prémie se odvodí znovu z aktuální
+odhadované nákupní ceny opce, PT v USD i na podkladu zůstává, SL a množství
+se dopočítají stejnými kroky jako při přípravě — a **teprve potom zadá
+nákupní příkaz**. V prvních sekundách po otevření tedy vstup nastat nemůže.
+Platí to pro všechny způsoby zadání: formulář *Zadání obchodu*, *Zadat
+vybrané pozice do trhu*, *Zadat po otevření trhu* i *Načíst podle
+konfigurace*. Zadání za otevřeného trhu po uplynutí prodlevy jde do trhu
+hned, bez přepočtu.
+
 Přepočet proběhne hned po uplynutí prodlevy i při spreadu nad limitem:
 spread se pak počítá s limitem (*Max. spread*), stejně jako při přípravě
-řádku v dialogu. Příkaz nad limitem se z trhu stáhne ještě před přepočtem
-a po návratu spreadu do limitu se zadá už s přepočteným množstvím. Dokud
-chybí kotace (BID i ASK) nebo TWS příkaz zrovna mění, přepočet počká na další
-průchod smyčkou. Runner zapnutý před nákupem se přepočítá na nové úrovně
-(a vypne, když už na něj množství nestačí). Výsledek je v provozním logu
-a ve sloupci *Stav* dialogu („přepočteno po otevření"). Výchozí stav
-přepínače a prodlevy dává `import.refresh_after_open`
-a `import.refresh_after_open_sec` (v šabloně zapnuto, 15 s); prodleva má smysl,
-protože v prvních okamžicích po otevření jsou kotace opcí nejširší.
+řádku v dialogu, příkaz se ale nezadá, dokud se spread nevrátí do limitu
+(stav *Blokováno spreadem*). Dokud chybí kotace (BID i ASK), přepočet
+i zadání počkají na další průchod smyčkou. Nevejde-li se obchod po přepočtu
+do rizika a hledá se mu vzdálenější strike, příkaz počká na výsledek
+a zadá se rovnou na výsledný kontrakt. Překročí-li podklad během čekání
+vstupní úroveň, obchod skončí jako *Vstup propásnut* a do trhu nejde.
+Výsledek je v provozním logu a ve sloupci *Stav* dialogu („do trhu 15 s
+po otevření po přepočtu", po přepočtu „přepočteno po otevření"). Výchozí
+prodleva je `import.refresh_after_open_sec` (v šabloně 15 s, 0 = hned
+s otevřením); prázdné či záporné pole spadne na tuto hodnotu. Prodleva má
+smysl, protože v prvních okamžicích po otevření jsou kotace opcí nejširší.
+Restart aplikace čekající obchod vrátí do stavu *Čeká na otevření*.
 
-Tlačítko **Zadat po otevření trhu** přepínač nepoužije: řádky přepočítá až
-po otevření a uplynutí prodlevy a hned je zadá, takže proběhne jediný
+Obchody uložené starší verzí aplikace (s přepínačem *Po otevření trhu
+přepočítat*) mají příkaz v trhu už od zadání; ty doběhnou po staru —
+přepočet po otevření jim příkaz upraví na místě (stejné orderId).
+
+Tlačítko **Zadat po otevření trhu** čeká stejnou prodlevu: řádky přepočítá
+až po otevření a uplynutí prodlevy a hned je zadá, takže proběhne jediný
 přepočet a přehled ukáže stejná čísla i runner jako dialog.
 Bez spojení s TWS by plán po otevření nic nezadal. Dokud tedy čeká a TWS
 není připojen, bliká pod hlavičkou stránky i nad tlačítky dialogu červený
@@ -1363,8 +1379,8 @@ množství znovu z živých kotací, upraví čekající příkaz na místě a s
 runner s volbou a minimem z dialogu. Na rozdíl od přepočtu po otevření ho
 dostanou i obchody zadané tlačítkem *Zadat po otevření trhu*: první přepočet
 proběhne až po odstupu od založení, čísla dialogu tedy hned nepřepíše.
-Čeká-li obchod ještě na přepočet po otevření, průběžný běží až po něm.
-Sloupec *Stav* u takového obchodu uvádí „přepočet každých 30 s".
+Obchod zadaný před otevřením průběžně přepočítává až po přepočtu po
+otevření. Sloupec *Stav* u takového obchodu uvádí „přepočet každých 30 s".
 
 **Kontrola propásnutého vstupu podle minutových svíček.** Živá cena podkladu
 odhalí jen vstup, za kterým cena právě *je*; když podklad v overnight seanci
@@ -1402,7 +1418,7 @@ takže se po otevření nemusí nic přepínat:
 | `pt_pct`, `pt_usd`, `pt_premium_pct` | obsah tří polí PT; každý režim má vlastní, `null` nechá pole prázdné |
 | `runner_multiple` | výchozí volba runneru (`0` = nepoužít, jinak nabízený násobek); platí i pro formulář zadání |
 | `runner_min_quantity` | obsah pole *Runner od [ks]*; platí i pro formulář zadání |
-| `refresh_after_open`, `refresh_after_open_sec` | přepínač *Po otevření trhu přepočítat* a pole *Prodleva [s]* |
+| `refresh_after_open_sec` | pole *Prodleva [s]* — za kolik sekund po otevření se obchod zadaný před otevřením přepočítá a pošle do trhu; i okamžik *Zadat po otevření trhu* (platí i pro formulář zadání) |
 | `refresh_interval`, `refresh_interval_sec` | přepínač *Přepočítávat každých* a pole *Odstup [s]*; platí i pro formulář zadání |
 | `entry_cross_check`, `entry_cross_check_from` | kontrola propásnutého vstupu podle minutových svíček a čas (HH:MM, zóna burzy), od kterého se svíčky procházejí |
 | `auto_load_time`, `auto_load_dir` | čas (HH:MM, zóna burzy, před otevřením) a adresář tlačítka *Načíst podle konfigurace* |
@@ -1466,7 +1482,7 @@ pravidlo jako ve formuláři zadání:
 
 | Stav založeného obchodu | Řádek |
 | --- | --- |
-| Připravuje se, Před nákupem, Blokováno spreadem, Čeká na kotace opce | lze zadat znovu — engine původní obchod zruší, odstraní z přehledu a nahradí novým (nastavení runneru se přenese) |
+| Připravuje se, Čeká na otevření, Před nákupem, Blokováno spreadem, Čeká na kotace opce | lze zadat znovu — engine původní obchod zruší, odstraní z přehledu a nahradí novým (nastavení runneru se přenese) |
 | Nakoupeno, Nakoupeno – výstup aktivní, Uzavírá se | **zamčeno** — obchod drží pozici, nejprve jej zrušte v monitoringu |
 | Uzavřeno, Zrušeno, Vstup propásnut, Chyba | lze zadat znovu — vznikne nový obchod, ten původní zůstává v přehledu |
 | smazán z monitoringu | lze zadat znovu |

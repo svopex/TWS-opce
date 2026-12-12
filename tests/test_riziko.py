@@ -276,40 +276,51 @@ class TestZadaniARiziko(ZakladRizika):
 
 class TestRizikoPrepoctu(ZakladRizika):
     """
-    Přepočet čekajícího obchodu: zdražená opce, která se do rizika přestala
-    vejít, se přesune na vzdálenější strike, nebo se obchod zruší.
+    Přepočet čekajícího obchodu po otevření: zdražená opce, která se do
+    rizika přestala vejít, se přesune na vzdálenější strike, nebo se obchod
+    zruší. Obchod zadaný před otevřením je do přepočtu mimo trh, takže
+    nákupní příkaz jde rovnou na výsledný kontrakt.
     """
 
     def setUp(self) -> None:
         super().setUp()
         # Zpočátku je opce na 232,5 levná a 1 ks se do rizika vejde
         self.ib.strike_quotes[232.5] = (1.60, 1.66)
+        # Obchody se zakládají před otevřením burzy
+        self.podvrhni_sekundy_po_otevreni(-600)
 
     async def zaloz_a_zdraz(self, **zmeny):
-        """Založí obchod, po otevření zdraží opci a nechá proběhnout přepočet."""
+        """
+        Založí obchod, po otevření zdraží opci a nechá proběhnout přepočet
+        i následné zadání příkazu do trhu.
+        """
         flow = await self.engine.start_flow(self.zadani(refresh_after_open_sec=60, **zmeny))
         self.assertEqual(flow.strike, 232.5)
-        self.assertEqual(flow.state, FlowState.ARMED)
+        self.assertEqual(flow.state, FlowState.WAITING_OPEN)
 
         self.ib.strike_quotes[232.5] = KOTACE[232.5]
         self.podvrhni_sekundy_po_otevreni(61)
         await self.engine._tick()
-        # Hledání strike běží na pozadí - test počká na jeho dokončení
+        # Hledání strike běží na pozadí - test počká na jeho dokončení;
+        # do té doby obchod do trhu nejde
         uloha = self.engine._risk_tasks.get(flow.id)
         if uloha is not None:
+            self.assertEqual(self.ib.placed, [])
             await uloha
+        # Příkaz pošle až další průchod smyčkou
+        await self.engine._tick()
         return flow
 
     async def test_cekajici_obchod_se_presune_na_vzdalenejsi_strike(self):
         flow = await self.zaloz_a_zdraz(enforce_risk=True)
-        puvodni_prikaz = self.ib.placed[0]
 
         self.assertEqual(flow.state, FlowState.ARMED)
         self.assertEqual(flow.strike, 237.5)
         self.assertEqual(flow.original_strike, 232.5)
         self.assertEqual(flow.option_conid, self.ib.option_conid(237.5))
-        # Příkaz na původní kontrakt se zrušil a nový míří na posunutý strike
-        self.assertIn(puvodni_prikaz, self.ib.cancelled)
+        # Do trhu šel jediný příkaz, rovnou na posunutý strike
+        self.assertEqual(len(self.ib.placed), 1)
+        self.assertEqual(self.ib.cancelled, [])
         self.assertEqual(flow.entry_trade.contract.strike, 237.5)
         self.assertEqual(flow.entry_trade.order.totalQuantity, flow.quantity)
         # Engine drží poslední náhled ze zadání až do další přípravy; bez něj
@@ -331,8 +342,7 @@ class TestRizikoPrepoctu(ZakladRizika):
         self.assertEqual(flow.strike, 237.5)
         self.assertEqual(flow.state, FlowState.SPREAD_BLOCKED)
         self.assertIsNone(flow.entry_trade)
-        self.assertEqual(len(self.ib.placed), 1)
-        self.assertIn(self.ib.placed[0], self.ib.cancelled)
+        self.assertEqual(self.ib.placed, [])
 
         # Po zúžení spreadu a uplynutí prodlevy se příkaz zadá na nový kontrakt
         self.ib.strike_quotes[237.5] = KOTACE[237.5]
@@ -340,7 +350,7 @@ class TestRizikoPrepoctu(ZakladRizika):
         await self.engine._tick()
 
         self.assertEqual(flow.state, FlowState.ARMED)
-        self.assertEqual(len(self.ib.placed), 2)
+        self.assertEqual(len(self.ib.placed), 1)
         self.assertEqual(flow.entry_trade.contract.strike, 237.5)
 
     async def test_bez_vyhovujiciho_strike_se_obchod_zrusi(self):
@@ -350,7 +360,7 @@ class TestRizikoPrepoctu(ZakladRizika):
 
         self.assertEqual(flow.state, FlowState.CANCELLED)
         self.assertIn("Obchod zrušen před nákupem", flow.message)
-        self.assertIn(self.ib.placed[0], self.ib.cancelled)
+        self.assertEqual(self.ib.placed, [])
         self.engine.release_preview()
         self.assertEqual(self.ib.subscribed, {})
 

@@ -1919,6 +1919,15 @@ class FlowEngine:
                 self.flows.pop(bezici.id, None)
                 self.log_event(f"{bezici.id}: nahrazeno novým zadáním obchodu.")
 
+            # Zadání před uplynutím prodlevy od otevření burzy (typicky před
+            # otevřením) má úrovně i množství z odhadu prémie, který po gapu
+            # neplatí. Nákupní příkaz se proto do trhu pošle až po přepočtu
+            # podle živých kotací; za otevřeného trhu po prodlevě jde hned
+            # a přepočet po otevření nepotřebuje
+            prodleva = request.refresh_after_open_sec
+            uplynulo = self.market_open_elapsed()
+            zadrzet = prodleva is not None and (uplynulo is None or uplynulo < prodleva)
+
             flow = Flow(
                 id=f"{symbol}-{next(self._ids)}",
                 symbol=symbol,
@@ -1954,7 +1963,8 @@ class FlowEngine:
                 primary_level=request.primary_level,
                 # Přepočet po otevření burzy si obchod nese s sebou - dialog,
                 # který ho zadal, může být dávno zavřený
-                refresh_after_open_sec=request.refresh_after_open_sec,
+                refresh_after_open_sec=prodleva if zadrzet else None,
+                hold_entry=zadrzet,
                 refresh_interval_sec=request.refresh_interval_sec,
                 # Automatický runner ze zadání - podle něj se runner nastaví
                 # teď i po každém přepočtu množství
@@ -2023,12 +2033,7 @@ class FlowEngine:
                     f"závěrečné ceny; zkontrolujte dopočítané úrovně i množství."
                 )
 
-            # Při příliš širokém spreadu se příkaz zatím nezadává
-            if flow.spread_over_limit():
-                self._block_on_spread(flow, "příkaz nebyl zadán.")
-            else:
-                self._place_entry(flow)
-
+            self._enter_or_wait(flow)
             self._notify()
             return flow
 
@@ -2236,6 +2241,12 @@ class FlowEngine:
             self._end_before_entry(flow, FlowState.CANCELLED, duvod_okna)
             return False
 
+        # Zadržený obchod jde do trhu až po přepočtu po otevření burzy - ani
+        # znovuzadání po změně strike ho nesmí poslat dřív
+        if flow.awaiting_open_entry:
+            self._wait_for_open(flow)
+            return False
+
         # Obchod má smysl jen dokud cena podkladu vstupní úroveň nepřekonala
         cena = self.ib.underlying_price(flow.underlying_contract)
         if cena is None:
@@ -2284,6 +2295,38 @@ class FlowEngine:
         )
         self.log_event(f"{flow.id}: nákupní příkaz zadán - {flow.message}")
         return True
+
+    def _enter_or_wait(self, flow: Flow) -> None:
+        """
+        Pošle čekající obchod bez příkazu do trhu - nový i zadržený po
+        přepočtu po otevření. Zadržený obchod před přepočtem dál čeká
+        (spread se posoudí až s živými kotacemi), při příliš širokém
+        spreadu se příkaz zatím nezadává.
+        """
+        if flow.awaiting_open_entry:
+            self._wait_for_open(flow)
+        elif flow.spread_over_limit():
+            self._block_on_spread(flow, "příkaz nebyl zadán.")
+        else:
+            self._place_entry(flow)
+
+    @staticmethod
+    def _wait_text(flow: Flow) -> str:
+        """Zpráva obchodu, který čeká na zadání po otevření burzy."""
+        return (
+            f"Příkaz se zadá {flow.refresh_after_open_sec:g} s po otevření burzy, "
+            f"po přepočtu podle živých kotací."
+        )
+
+    def _wait_for_open(self, flow: Flow) -> None:
+        """
+        Převede zadržený obchod do stavu WAITING_OPEN - nákupní příkaz se
+        zadá až po přepočtu po otevření burzy (viz _handle_spread).
+        """
+        if flow.state == FlowState.WAITING_OPEN:
+            return
+        flow.set_state(FlowState.WAITING_OPEN, self._wait_text(flow))
+        self.log_event(f"{flow.id}: {flow.message}")
 
     def _entry_limit(self, flow: Flow) -> float | None:
         """Limitní cena nákupu podle typu příkazu z konfigurace, zaokrouhlená na tik."""
@@ -4632,14 +4675,19 @@ class FlowEngine:
                 flow.set_state(FlowState.ARMED, "Obnoveno: nákupní příkaz čeká v trhu.")
             return
 
-        # Obchod byl před nákupem a příkaz v TWS není - vrátí se do trhu smyčkou
+        # Obchod byl před nákupem a příkaz v TWS není - vrátí se do trhu
+        # smyčkou. Zadržený obchod před přepočtem po otevření příkaz mít
+        # nemá, dál čeká a do trhu ho pošle až přepočet
         if flow.fill_price is None:
             flow.entry_trade = None
             flow.entry_order_id = None
-            flow.set_state(
-                FlowState.NO_QUOTES,
-                "Obnoveno: nákupní příkaz v TWS nenalezen, bude zadán znovu.",
-            )
+            if flow.awaiting_open_entry:
+                flow.set_state(FlowState.WAITING_OPEN, f"Obnoveno: {self._wait_text(flow)}")
+            else:
+                flow.set_state(
+                    FlowState.NO_QUOTES,
+                    "Obnoveno: nákupní příkaz v TWS nenalezen, bude zadán znovu.",
+                )
             return
 
         # Zbývá případ, kdy byl obchod nakoupen, ale pozice ani příkaz nejsou
@@ -4776,7 +4824,12 @@ class FlowEngine:
         """
         changed = self._refresh_market_data(flow)
 
-        if flow.state in (FlowState.ARMED, FlowState.SPREAD_BLOCKED, FlowState.NO_QUOTES):
+        if flow.state in (
+            FlowState.WAITING_OPEN,
+            FlowState.ARMED,
+            FlowState.SPREAD_BLOCKED,
+            FlowState.NO_QUOTES,
+        ):
             changed |= self._handle_before_entry(flow)
         elif flow.state == FlowState.FILLED:
             changed |= self._handle_filled(flow)
@@ -4914,6 +4967,15 @@ class FlowEngine:
         spread = flow.option_spread_pct
         trading = self.cfg.trading
 
+        # Zadržený obchod po přepočtu po otevření jde do trhu stejně jako
+        # nové zadání. Běží-li pro něj hledání vzdálenějšího strike, počká
+        # na jeho výsledek - příkaz by jinak šel na kontrakt nad riziko
+        if flow.state == FlowState.WAITING_OPEN:
+            if flow.awaiting_open_entry or flow.id in self._risk_tasks:
+                return False
+            self._enter_or_wait(flow)
+            return True
+
         # Spread nad limitem bez rušení příkazu - příkaz zůstává v trhu
         # a limitní cena se mu neupravuje
         if flow.state == FlowState.ARMED and flow.spread_over_limit():
@@ -4979,8 +5041,10 @@ class FlowEngine:
         Jednorázový přepočet čekajícího obchodu po otevření burzy. Obchod
         zadaný před otevřením má PT, SL i množství z odhadu prémie (typicky
         ze závěrečné ceny), který po gapu neplatí - po prodlevě od otevření
-        se dopočítají znovu (viz _recalculate_pending). Vrací True, pokud se
-        obchod změnil.
+        se dopočítají znovu (viz _recalculate_pending). Zadržený obchod
+        (hold_entry) po něm teprve jde do trhu, u obchodu ze starší verze
+        se upraví příkaz, který už v trhu čeká. Vrací True, pokud se obchod
+        změnil.
         """
         if flow.refresh_after_open_sec is None or flow.refresh_after_open_done:
             return False

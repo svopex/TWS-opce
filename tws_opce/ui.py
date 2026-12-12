@@ -34,6 +34,7 @@ from .models import (
     runner_klic,
     runner_nasobek,
     sekundy_prepoctu,
+    sekundy_z_pole,
     sklonuj,
 )
 from .report_dialog import ReportDialog
@@ -762,35 +763,17 @@ class TradingUI:
                         lambda e: self._on_mode_change("pt", str(e.value))
                     )
 
-                # Přepočet po otevření burzy - tatáž volba, jakou nabízí hromadné
-                # zadání ze souboru. Obchod zadaný před otevřením má úrovně
-                # i množství z odhadu prémie (typicky ze závěrečné ceny), který po
-                # gapu neplatí; engine mu po zadané prodlevě od otevření dopočítá
-                # PT, SL a množství z živých kotací a čekající příkaz upraví na
-                # místě. Volba se zapisuje do zakládaného obchodu, takže platí
-                # i po zavření stránky. Jako poslední blok přepínačů dědí linku
-                # i svislý rytmus ostatních bloků, jen stojí ve dvou sloupcích
+                # Prodleva po otevření burzy - tatáž jako u hromadného zadání ze
+                # souboru. Obchod zadaný před otevřením má úrovně i množství
+                # z odhadu prémie (typicky ze závěrečné ceny), který po gapu
+                # neplatí; engine ho do trhu pošle až po prodlevě od otevření,
+                # přepočítaný z živých kotací. Prodleva se zapisuje do
+                # zakládaného obchodu, takže platí i po zavření stránky. Jako
+                # poslední blok přepínačů dědí linku i svislý rytmus ostatních
+                # bloků, jen stojí ve dvou sloupcích
                 with ui.row().classes("skupina-prepinacu blok-prepoctu"):
-                    # Výchozí stav je vypnuto, protože formulář slouží hlavně
-                    # k ručnímu zadání během seance - tam by se přepočet spustil
-                    # hned při nejbližším průchodu monitorovací smyčkou. Sama se
-                    # volba zapíná jen při načtení obchodu, který přepočet čeká
-                    self.refresh_checkbox, self.refresh_sec_input = widgets.blok_prepoctu(
-                        "Po otevření trhu přepočítat",
-                        "Prodleva [s]",
-                        False,
-                        self.cfg.import_.refresh_after_open_sec,
-                        0,
-                        "Zaškrtnuto: obchod, který po otevření burzy ještě čeká "
-                        "na vstup, se po uplynutí prodlevy vpravo jednou přepočítá "
-                        "podle živých kotací - PT v procentech prémie, SL i množství "
-                        "vyjdou ze skutečné ceny opce místo odhadu ze závěrečné ceny. "
-                        "Čekající příkaz v trhu se upraví na místě, neruší se. Obchod, "
-                        "který už nakoupil, se nemění. Zadává-li se obchod až za "
-                        "otevřeného trhu, přepočet proběhne hned - volba patří "
-                        "k obchodům chystaným před otevřením.",
-                        widgets.NAPOVEDA_PRODLEVY,
-                        "pole-prepocet-sec",
+                    self.refresh_sec_input = widgets.blok_prodlevy(
+                        self.cfg.import_.refresh_after_open_sec, "pole-prepocet-sec"
                     )
 
                 # Průběžný přepočet za otevřené burzy - tatáž volba jako
@@ -1118,10 +1101,13 @@ class TradingUI:
         _, sl_mode = self._form_level_modes()
         return bool(self.sl_spread_compensated.value) and sl_mode in MODES_ON_OPTION
 
-    def _form_refresh_sec(self) -> float | None:
-        """Prodleva přepočtu po otevření burzy; None znamená přepočet nepoužít."""
-        return sekundy_prepoctu(
-            bool(self.refresh_checkbox.value),
+    def _form_refresh_sec(self) -> float:
+        """
+        Prodleva od otevření burzy, po které se obchod zadaný před otevřením
+        přepočítá a pošle do trhu. Prázdné či záporné pole spadne na hodnotu
+        z konfigurace.
+        """
+        return sekundy_z_pole(
             self.refresh_sec_input.value,
             0,
             self.cfg.import_.refresh_after_open_sec,
@@ -1333,15 +1319,10 @@ class TradingUI:
         self._zapis_sl(flow)
         self.spread_input.set_value(flow.max_spread_pct)
         self.qty_input.set_value(flow.quantity)
-        # Přepočet po otevření se přenáší, aby ho nové zadání téhož obchodu
-        # tiše neztratilo - zadání do trhu obchod nahrazuje novým a ten by
-        # jinak zůstal bez přepočtu. Už provedený přepočet se ale neopakuje:
-        # hodnoty ve formuláři z něj vyšly a druhý běh by je přepsal znovu
-        ceka_prepocet = (
-            flow.refresh_after_open_sec is not None and not flow.refresh_after_open_done
-        )
-        self.refresh_checkbox.set_value(ceka_prepocet)
-        if ceka_prepocet:
+        # Prodleva po otevření se přenáší, aby nové zadání téhož obchodu
+        # čekalo stejně dlouho; obchod zadaný za otevřeného trhu ji nemá
+        # a pole zůstává, jak je
+        if flow.refresh_after_open_sec is not None:
             self.refresh_sec_input.set_value(flow.refresh_after_open_sec)
         # Průběžný přepočet se přenáší stejně; obchod bez volby (starší verze)
         # přepínač nechává, jak je
@@ -1420,9 +1401,6 @@ class TradingUI:
         """
         for pole in (self.entry_input, self.pt_input, self.sl_input, self.qty_input):
             pole.set_value(None)
-        # Přepočet po otevření patřil předchozímu obchodu - na jiný ticker
-        # se nepřenáší, prodleva v poli zůstává pro případné další zapnutí
-        self.refresh_checkbox.set_value(False)
         # Limit spreadu, režimy PT/SL i prvotní úroveň se vrací na konfiguraci
         self.spread_input.set_value(self.cfg.trading.max_spread_pct)
         self._set_modes(
@@ -1990,8 +1968,8 @@ class TradingUI:
             sl_in_premium=sl_mode == MODE_PREMIUM,
             premium_base=premie,
             primary_level=self._form_primary(),
-            # Přepočet po otevření i průběžný si obchod nese s sebou - formulář
-            # může být mezitím přepsaný jiným zadáním
+            # Prodlevu po otevření i průběžný přepočet si obchod nese s sebou -
+            # formulář může být mezitím přepsaný jiným zadáním
             refresh_after_open_sec=self._form_refresh_sec(),
             refresh_interval_sec=self._form_interval_sec(),
             # Runner zapíná engine sám při založení a po každém přepočtu

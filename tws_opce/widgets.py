@@ -1,7 +1,8 @@
 """
 Ovládací prvky sdílené formulářem zadání obchodu a dialogem načtení pozic
 ze souboru: volba runneru (tlačítka s násobky a minimum množství) a bloky
-přepočtu (přepínač s polem sekund). Obě rozhraní tak drží stejný vzhled
+přepočtu (přepínač s polem sekund) a pole prodlevy po otevření burzy.
+Obě rozhraní tak drží stejný vzhled
 i chování a změna se dělá na jednom místě.
 """
 
@@ -21,18 +22,28 @@ NAPOVEDA_INTERVALU = (
     "v procentech prémie i SL) vyjde znovu ze skutečné ceny opce a čekající "
     "příkaz se upraví na místě. Zároveň se srovná runner: pozice, která na "
     "něj dorostla (viz Runner od), ho dostane, pozice pod minimem o něj "
-    "přijde. Čeká-li obchod na přepočet po otevření, průběžný přepočet začne "
-    "až po něm. Nakoupený obchod se nemění."
+    "přijde. Průběžný přepočet začíná až po zadání příkazu do trhu, u obchodu "
+    "zadaného před otevřením tedy po uplynutí Prodlevy. Nakoupený obchod se "
+    "nemění."
 )
 NAPOVEDA_ODSTUPU = (
     "Kolik sekund uplyne mezi dvěma přepočty. Výchozí hodnota je "
     "import.refresh_interval_sec z konfigurace."
 )
 NAPOVEDA_PRODLEVY = (
-    "Kolik sekund po otevření burzy se přepočet provede. V prvních "
-    "okamžicích jsou kotace opcí nejširší, proto chvíli počkat. Výchozí "
-    "hodnota je import.refresh_after_open_sec z konfigurace."
+    "Obchod zadaný před otevřením burzy (nebo dřív, než prodleva po otevření "
+    "uplyne) se do trhu nepošle hned: tolik sekund po otevření se mu PT "
+    "v procentech prémie, SL i množství přepočítají podle živých kotací "
+    "a teprve potom se zadá nákupní příkaz - do té doby vstup nastat nemůže. "
+    "V prvních okamžicích po otevření jsou kotace opcí nejširší, proto chvíli "
+    "počkat; 0 znamená přepočet a zadání hned s otevřením. Zadání za "
+    "otevřeného trhu po uplynutí prodlevy jde do trhu hned. U tlačítek Zadat "
+    "po otevření trhu a Načíst podle konfigurace pole určuje i okamžik, kdy "
+    "se dávka přepočítá a zadá. Výchozí hodnota je "
+    "import.refresh_after_open_sec z konfigurace."
 )
+# Popisek vlevo od pole prodlevy
+POPISEK_PRODLEVY = "Vstup po otevření trhu"
 # Společný začátek nápovědy tlačítek runneru ve formuláři zadání i v dialogu
 # načtení pozic
 NAPOVEDA_RUNNER_VELIKOST = (
@@ -72,19 +83,38 @@ def blok_prepoctu(
         .classes("prepinac")
         .tooltip(napoveda_prepinace)
     )
-    pole = (
-        ui.number(
-            popisek_pole,
-            value=sekund,
-            format="%.0f",
-            step=5,
-            min=minimum,
-        )
-        .classes(trida_pole)
+    return prepinac, _pole_sekund(popisek_pole, sekund, minimum, napoveda_pole, trida_pole)
+
+
+def _pole_sekund(
+    popisek: str, sekund: float, minimum: float, napoveda: str, trida: str
+) -> Any:
+    """
+    Číselné pole sekund (prodleva, odstup) se společným vzhledem - celé
+    sekundy po pěti, obrysové a husté. Parametry: popisek pole, výchozí
+    hodnota, nejmenší povolená hodnota, nápověda a CSS třída pole.
+    """
+    return (
+        ui.number(popisek, value=sekund, format="%.0f", step=5, min=minimum)
+        .classes(trida)
         .props("outlined dense")
-        .tooltip(napoveda_pole)
+        .tooltip(napoveda)
     )
-    return prepinac, pole
+
+
+def blok_prodlevy(sekund: float, trida_pole: str) -> Any:
+    """
+    Popisek a pole „Prodleva [s]" - za kolik sekund po otevření burzy se
+    obchod zadaný před otevřením přepočítá a pošle do trhu. Vykresluje se
+    do právě otevřeného kontejneru; vrací pole.
+
+    sekund     - výchozí obsah pole
+    trida_pole - CSS třída pole (šířka a zarovnání podle rozhraní)
+    """
+    ui.label(POPISEK_PRODLEVY).classes("prepinac popisek-prodlevy").tooltip(
+        NAPOVEDA_PRODLEVY
+    )
+    return _pole_sekund("Prodleva [s]", sekund, 0, NAPOVEDA_PRODLEVY, trida_pole)
 
 
 def tlacitka_runneru(

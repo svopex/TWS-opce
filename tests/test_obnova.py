@@ -8,11 +8,13 @@ nikoliv od zápisu v uloženém souboru.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from decimal import Decimal
 import logging
 import sys
 import unittest
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -139,6 +141,30 @@ class TestOchranaUlozenehoStavu(ZakladObnovy):
 
 class TestZnovupripojeni(ZakladObnovy):
     """Obnova při odpojení a opětovném připojení za běhu aplikace."""
+
+    async def test_zadrzeny_obchod_po_restartu_dal_ceka_na_otevreni(self):
+        # Obchod zadaný deset minut před otevřením burzy příkaz v TWS nemá
+        pred_otevrenim = datetime(2026, 8, 19, 9, 20, tzinfo=ZoneInfo("America/New_York"))
+        self.engine._exchange_now = lambda: pred_otevrenim
+        self.ib.price_underlying = 230.0
+        await self.engine.start_flow(
+            FlowRequest(
+                symbol="AAPL", entry_price=232.0, profit_target=235.0,
+                refresh_after_open_sec=60,
+            )
+        )
+        self.assertEqual(self.ib.placed, [])
+
+        # Restart ho nesmí poslat do trhu jako ztracený příkaz - dál čeká
+        novy = FlowEngine(self.cfg, self.ib)
+        novy._exchange_now = lambda: pred_otevrenim
+        await novy.restore()
+        obnoveny = next(iter(novy.flows.values()))
+        self.assertEqual(obnoveny.state, FlowState.WAITING_OPEN)
+        self.assertTrue(obnoveny.hold_entry)
+        self.assertIn("Obnoveno: Příkaz se zadá 60 s po otevření", obnoveny.message)
+        await novy._tick()
+        self.assertEqual(self.ib.placed, [])
 
     async def test_smazany_prikaz_se_po_pripojeni_zada_znovu(self):
         # Obchod běží, uživatel se odpojí a příkaz v TWS ručně smaže

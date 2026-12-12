@@ -3309,6 +3309,9 @@ class ZakladPrepoctu(ZakladTestu):
         super().setUp()
         # Větší účet, aby množství nebylo přibité na minimu 1 ks
         self.cfg.account.size = 50000.0
+        # Obchody se zakládají deset minut před otevřením burzy - výsledek
+        # nesmí záviset na tom, kdy sada běží
+        self.burza(-600)
 
     def burza(self, sekund_po_otevreni: float) -> None:
         """Podvrhne čas burzy na daný počet sekund od otevření."""
@@ -3344,9 +3347,23 @@ class TestPrepoctuPoOtevreni(ZakladPrepoctu):
     Přepočet čekajícího obchodu po otevření burzy podle živých kotací.
 
     Obchod zadaný před otevřením má úrovně i množství z odhadu prémie;
-    po prodlevě od otevření se dopočítají znovu a příkaz v trhu se upraví
-    na místě. Přepočet běží jednou a jen u obchodu, který ještě čeká na vstup.
+    do trhu se proto pošle až po prodlevě od otevření, přepočítaný podle
+    živých kotací. Obchodu uloženému starší verzí, jehož příkaz je v trhu
+    už od zadání, se příkaz po přepočtu upraví na místě. Přepočet běží
+    jednou a jen u obchodu, který ještě čeká na vstup.
     """
+
+    async def zaloz_stary(self, zaloz, **zmeny):
+        """
+        Obchod uložený starší verzí: nákupní příkaz je v trhu už od zadání
+        a přepočet po otevření ho jen upraví na místě (bez hold_entry).
+
+        zaloz - metoda zakládající obchod (zaloz_call nebo zaloz_v_premii)
+        """
+        flow = await zaloz(refresh_after_open_sec=None, **zmeny)
+        flow.refresh_after_open_sec = 60
+        self.assertFalse(flow.hold_entry)
+        return flow
 
     def zmen_kotace(self) -> None:
         """Opce po otevření zlevnila - jiná implikovaná volatilita, jiná delta."""
@@ -3373,8 +3390,94 @@ class TestPrepoctuPoOtevreni(ZakladPrepoctu):
         parametry.update(zmeny)
         return await self.engine.prepare(**parametry)
 
-    async def test_prepocet_upravi_mnozstvi_i_prikaz_v_trhu(self):
+    async def test_zadrzeny_obchod_jde_do_trhu_az_po_prepoctu(self):
         flow = await self.zaloz_v_premii()
+        puvodni_ks = flow.quantity
+
+        # Před otevřením obchod jen čeká - do TWS nic neodešlo
+        self.assertTrue(flow.hold_entry)
+        self.assertEqual(flow.state, FlowState.WAITING_OPEN)
+        self.assertEqual(self.ib.placed, [])
+        self.assertIn("60 s po otevření", flow.message)
+
+        # Opce zdražila: z rizika 500 USD vyjde méně kontraktů
+        self.ib.price_bid = 4.00
+        self.ib.price_ask = 4.10
+
+        # Prodleva po otevření ještě běží - příkaz pořád nikde
+        self.burza(30)
+        await self.engine._tick()
+        self.assertEqual(flow.state, FlowState.WAITING_OPEN)
+        self.assertEqual(self.ib.placed, [])
+
+        # Po prodlevě se obchod přepočítá a teprve pak jde do trhu
+        self.burza(61)
+        await self.engine._tick()
+
+        self.assertTrue(flow.refresh_after_open_done)
+        self.assertEqual(
+            flow.quantity, calc.suggest_quantity_for_loss(500.0, flow.stop_loss, 1, 100)
+        )
+        self.assertLess(flow.quantity, puvodni_ks)
+        self.assertEqual(flow.state, FlowState.ARMED)
+        self.assertEqual(len(self.ib.placed), 1)
+        self.assertEqual(self.ib.placed[0].order.totalQuantity, flow.quantity)
+        self.assertTrue(
+            any("přepočteno 61 s po otevření" in zprava for _, zprava in self.engine.events)
+        )
+
+    async def test_zadani_v_prodleve_po_otevreni_se_take_zadrzi(self):
+        # Pět sekund po otevření jsou kotace ještě nejširší - obchod počká
+        self.burza(5)
+        flow = await self.zaloz_call(refresh_after_open_sec=60)
+        self.assertEqual(flow.state, FlowState.WAITING_OPEN)
+        self.assertEqual(self.ib.placed, [])
+
+        self.burza(61)
+        await self.engine._tick()
+        self.assertEqual(flow.state, FlowState.ARMED)
+        self.assertEqual(len(self.ib.placed), 1)
+
+    async def test_zadani_za_otevreneho_trhu_po_prodleve_jde_hned(self):
+        self.burza(600)
+        flow = await self.zaloz_call(refresh_after_open_sec=60)
+
+        # Kotace jsou živé - není na co čekat ani co přepočítávat
+        self.assertFalse(flow.hold_entry)
+        self.assertIsNone(flow.refresh_after_open_sec)
+        self.assertEqual(flow.state, FlowState.ARMED)
+        self.assertEqual(len(self.ib.placed), 1)
+
+    async def test_nulova_prodleva_zada_hned_s_otevrenim(self):
+        flow = await self.zaloz_call(refresh_after_open_sec=0)
+        self.assertEqual(flow.state, FlowState.WAITING_OPEN)
+
+        self.burza(0)
+        await self.engine._tick()
+        self.assertTrue(flow.refresh_after_open_done)
+        self.assertEqual(flow.state, FlowState.ARMED)
+
+    async def test_propasnuty_vstup_behem_cekani_obchod_ukonci(self):
+        flow = await self.zaloz_call(refresh_after_open_sec=60)
+
+        # Podklad v pre-marketu prošel vstupem 232 - obchod do trhu nepůjde
+        self.ib.price_underlying = 233.0
+        await self.engine._tick()
+
+        self.assertEqual(flow.state, FlowState.MISSED)
+        self.assertEqual(self.ib.placed, [])
+
+    async def test_zadrzeny_obchod_neposle_ani_znovuzadani(self):
+        flow = await self.zaloz_call(refresh_after_open_sec=60)
+
+        # Každá cesta do trhu vede přes _place_entry (i znovuzadání po
+        # změně strike) - před přepočtem po otevření žádná neprojde
+        self.assertFalse(self.engine._place_entry(flow))
+        self.assertEqual(flow.state, FlowState.WAITING_OPEN)
+        self.assertEqual(self.ib.placed, [])
+
+    async def test_stary_obchod_prepocet_upravi_prikaz_v_trhu(self):
+        flow = await self.zaloz_stary(self.zaloz_v_premii)
         puvodni_ks = flow.quantity
         self.assertEqual(flow.state, FlowState.ARMED)
 
@@ -3470,8 +3573,31 @@ class TestPrepoctuPoOtevreni(ZakladPrepoctu):
         await self.engine._tick()
         self.assertEqual(flow.quantity, prepoctene_ks)
 
-    async def test_pri_spreadu_nad_limitem_prepocita_hned_s_max_spreadem(self):
+    async def test_zadrzeny_pri_spreadu_nad_limitem_se_nezada(self):
         flow = await self.zaloz_v_premii(sl_spread_compensated=True)
+
+        # Široký spread po otevření přepočet nezdrží, do trhu ale nic nejde
+        self.ib.price_bid = 3.00
+        self.ib.price_ask = 3.50
+        self.burza(61)
+        await self.engine._tick()
+
+        self.assertTrue(flow.refresh_after_open_done)
+        self.assertEqual(flow.state, FlowState.SPREAD_BLOCKED)
+        self.assertEqual(self.ib.placed, [])
+
+        # Spread se stáhl - příkaz jde do trhu s přepočteným množstvím
+        prepoctene_ks = flow.quantity
+        self.ib.price_ask = 3.05
+        self.burza(120)
+        await self.engine._tick()
+
+        self.assertEqual(flow.state, FlowState.ARMED)
+        self.assertEqual(len(self.ib.placed), 1)
+        self.assertEqual(self.ib.placed[0].order.totalQuantity, prepoctene_ks)
+
+    async def test_stary_obchod_pri_spreadu_nad_limitem_prepocita_hned_s_max_spreadem(self):
+        flow = await self.zaloz_stary(self.zaloz_v_premii, sl_spread_compensated=True)
         puvodni_ks = flow.quantity
 
         # Široký spread po otevření přepočet nezdrží - kompenzace SL se
@@ -3595,7 +3721,7 @@ class TestPrepoctuPoOtevreni(ZakladPrepoctu):
         )
 
     async def test_nakoupeny_obchod_se_neprepocitava(self):
-        flow = await self.zaloz_call(refresh_after_open_sec=60)
+        flow = await self.zaloz_stary(self.zaloz_call)
         puvodni_ks = flow.quantity
         self.ib.fill(flow.entry_trade, puvodni_ks, 3.05)
         await self.engine._tick()
@@ -3608,7 +3734,7 @@ class TestPrepoctuPoOtevreni(ZakladPrepoctu):
         self.assertEqual(flow.quantity, puvodni_ks)
 
     async def test_castecne_vyplneny_prikaz_se_neupravuje(self):
-        flow = await self.zaloz_call(refresh_after_open_sec=60)
+        flow = await self.zaloz_stary(self.zaloz_call)
         puvodni_ks = flow.quantity
         # Příkaz se právě plní - modifikace by závodila s vyplněním
         flow.entry_trade.orderStatus.filled = 1
@@ -3659,6 +3785,8 @@ class TestPrepoctuPoOtevreni(ZakladPrepoctu):
         obnoveny = store.dict_to_flow(store.flow_to_dict(flow))
         self.assertEqual(obnoveny.refresh_after_open_sec, 45)
         self.assertTrue(obnoveny.refresh_after_open_done)
+        self.assertTrue(obnoveny.hold_entry)
+        self.assertEqual(obnoveny.state, FlowState.WAITING_OPEN)
 
         # Obchod bez volby ji nemá ani po obnově
         bez = await self.zaloz_call(symbol="MSFT")

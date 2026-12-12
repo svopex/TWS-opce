@@ -67,21 +67,28 @@ def cislo_z_pole(hodnota: Any) -> float | None:
         return None
 
 
-def sekundy_prepoctu(
-    zapnuto: bool, hodnota: Any, minimum: float, zaloha: float
-) -> float | None:
+def sekundy_z_pole(hodnota: Any, minimum: float, zaloha: float) -> float:
     """
-    Sekundy z dvojice přepínač + číselné pole (přepočet po otevření,
-    průběžný přepočet): vypnutý přepínač vrací None, prázdné pole nebo
-    hodnota pod minimem spadne na zálohu z konfigurace, ať se přepočet
-    neřídí náhodným číslem.
+    Sekundy z číselného pole (prodleva po otevření, odstup průběžného
+    přepočtu): prázdné pole nebo hodnota pod minimem spadne na zálohu
+    z konfigurace, ať se časování neřídí náhodným číslem.
     """
-    if not zapnuto:
-        return None
     cislo = cislo_z_pole(hodnota)
     if cislo is None or cislo < minimum:
         return float(zaloha)
     return cislo
+
+
+def sekundy_prepoctu(
+    zapnuto: bool, hodnota: Any, minimum: float, zaloha: float
+) -> float | None:
+    """
+    Sekundy z dvojice přepínač + číselné pole (průběžný přepočet):
+    vypnutý přepínač vrací None, jinak platí sekundy_z_pole.
+    """
+    if not zapnuto:
+        return None
+    return sekundy_z_pole(hodnota, minimum, zaloha)
 
 
 def cislo_text(hodnota: float, desetin: int = 2) -> str:
@@ -270,6 +277,7 @@ class FlowState(str, Enum):
     """Stavy životního cyklu jednoho obchodu."""
 
     NEW = "NEW"
+    WAITING_OPEN = "WAITING_OPEN"
     ARMED = "ARMED"
     SPREAD_BLOCKED = "SPREAD_BLOCKED"
     NO_QUOTES = "NO_QUOTES"
@@ -286,6 +294,7 @@ class FlowState(str, Enum):
         """Český popisek stavu pro monitorovací tabulku."""
         return {
             FlowState.NEW: "Připravuje se",
+            FlowState.WAITING_OPEN: "Čeká na otevření",
             FlowState.ARMED: "Před nákupem",
             FlowState.SPREAD_BLOCKED: "Blokováno spreadem",
             FlowState.NO_QUOTES: "Čeká na kotace opce",
@@ -306,6 +315,7 @@ class FlowState(str, Enum):
         """
         return {
             FlowState.NEW: "stav-ceka",
+            FlowState.WAITING_OPEN: "stav-ceka",
             FlowState.ARMED: "stav-ceka",
             FlowState.SPREAD_BLOCKED: "stav-blokovano",
             FlowState.NO_QUOTES: "stav-blokovano",
@@ -323,6 +333,7 @@ class FlowState(str, Enum):
         """Flow, které ještě vyžaduje pozornost monitorovací smyčky."""
         return self in (
             FlowState.NEW,
+            FlowState.WAITING_OPEN,
             FlowState.ARMED,
             FlowState.SPREAD_BLOCKED,
             FlowState.NO_QUOTES,
@@ -336,6 +347,7 @@ class FlowState(str, Enum):
         """Flow, u kterého ještě nedošlo k nákupu opce."""
         return self in (
             FlowState.NEW,
+            FlowState.WAITING_OPEN,
             FlowState.ARMED,
             FlowState.SPREAD_BLOCKED,
             FlowState.NO_QUOTES,
@@ -377,9 +389,11 @@ class FlowRequest:
     sl_in_premium: bool = False
     # Cena opce (USD za kus), ze které se procenta na USD převáděla
     premium_base: float | None = None
-    # Přepočet po otevření burzy: za kolik sekund od otevření se čekajícímu
-    # obchodu přepočítají PT, SL a množství podle živých kotací. None znamená
-    # nepřepočítávat - viz Flow.refresh_after_open_sec
+    # Prodleva od otevření burzy: obchod zadaný před otevřením (nebo dřív,
+    # než prodleva po otevření uplyne) se do trhu nepošle hned - tolik
+    # sekund po otevření se mu PT, SL a množství přepočítají podle živých
+    # kotací a teprve pak se zadá nákupní příkaz. None znamená zadat hned
+    # bez přepočtu - viz Flow.hold_entry
     refresh_after_open_sec: float | None = None
     # Průběžný přepočet čekajícího obchodu: každých tolik sekund za otevřené
     # burzy se množství (a s ním PT v % prémie i SL) dopočítá znovu z živých
@@ -489,6 +503,13 @@ class Flow:
     # Hotový přepočet si obchod poznamená, aby proběhl jen jednou
     refresh_after_open_sec: float | None = None
     refresh_after_open_done: bool = False
+    # Nákupní příkaz čeká na přepočet po otevření: do jeho dokončení se do
+    # TWS nic neposílá a obchod je ve stavu WAITING_OPEN. Obchody uložené
+    # starší verzí příznak nemají - jejich příkaz je v trhu už od zadání
+    # a přepočet ho jen upraví na místě. U nových obchodů platí hold_entry ==
+    # (refresh_after_open_sec is not None), příznak tedy slouží hlavně
+    # k odlišení obchodů ze starší verze
+    hold_entry: bool = False
 
     # Průběžný přepočet čekajícího obchodu za otevřené burzy: každých tolik
     # sekund se PT (v % prémie), SL a množství dopočítají znovu z živých
@@ -950,6 +971,14 @@ class Flow:
         if self.expected_loss == 0:
             return None
         return abs(self.expected_profit / self.expected_loss)
+
+    @property
+    def awaiting_open_entry(self) -> bool:
+        """
+        True, dokud zadržený obchod čeká na přepočet po otevření burzy -
+        do té doby se jeho nákupní příkaz do TWS neposílá.
+        """
+        return self.hold_entry and not self.refresh_after_open_done
 
     def spread_over_limit(self, limit_pct: float | None = None) -> bool:
         """

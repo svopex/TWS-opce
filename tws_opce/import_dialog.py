@@ -46,6 +46,7 @@ from .models import (
     runner_nasobek,
     runner_volby,
     sekundy_prepoctu,
+    sekundy_z_pole,
     urovne_z_rezimu,
 )
 from .sdileni import SdileneOkno, SdilenyPrvek, zive
@@ -104,7 +105,6 @@ TOLERANCE_PLANU_SEC = 300.0
 NASTAVENI = (
     "rezim",
     "sl_spread_compensated",
-    "refresh_checkbox",
     "refresh_sec_input",
     "interval_checkbox",
     "interval_sec_input",
@@ -339,9 +339,8 @@ class ImportDialog:
         self.sl_spread_compensated = SdilenyPrvek(
             vychozi(imp.sl_spread_compensated, self.cfg.trading.sl_spread_compensated)
         )
-        # Přepočet po otevření burzy a průběžný přepočet - volby se zapisují
+        # Prodleva po otevření burzy a průběžný přepočet - volby se zapisují
         # do každého zakládaného obchodu, takže platí i po zavření dialogu
-        self.refresh_checkbox = SdilenyPrvek(imp.refresh_after_open)
         self.refresh_sec_input = SdilenyPrvek(imp.refresh_after_open_sec)
         self.interval_checkbox = SdilenyPrvek(imp.refresh_interval)
         self.interval_sec_input = SdilenyPrvek(imp.refresh_interval_sec)
@@ -799,18 +798,6 @@ class ImportDialog:
         """Kompenzace SL o spread - uplatní se jen při SL zadaném na opci."""
         return bool(self.sl_spread_compensated.value) and self.rezim.value in REZIMY_NA_OPCI
 
-    def _refresh_after_open_sec(self) -> float | None:
-        """
-        Prodleva přepočtu po otevření burzy pro zakládané obchody; None
-        znamená přepočet nepoužít.
-        """
-        return sekundy_prepoctu(
-            bool(self.refresh_checkbox.value),
-            self.refresh_sec_input.value,
-            0,
-            self.cfg.import_.refresh_after_open_sec,
-        )
-
     def _refresh_interval_sec(self) -> float | None:
         """
         Odstup průběžného přepočtu pro zakládané obchody; None znamená
@@ -1207,14 +1194,20 @@ class ImportDialog:
         # ho dostane, až na něj přepočtem doroste; důvod zná engine
         elif flow.runner_skip_reason:
             popis_runneru = f", runner nezapnut: {flow.runner_skip_reason}"
-        # Přepočet po otevření burzy: čekající obchod na něj ještě čeká,
-        # nebo už proběhl; obchod bez volby ani po nákupu nic nehlásí
+        # Přepočet po otevření burzy: čekající obchod na něj ještě čeká
+        # (zadržený teprve pak půjde do trhu), nebo už proběhl; obchod
+        # zadaný za otevřeného trhu ani po nákupu nic nehlásí
         popis_prepoctu = ""
         if flow.refresh_after_open_sec is not None:
+            sekund = flow.refresh_after_open_sec
             if flow.refresh_after_open_done:
                 popis_prepoctu = ", přepočteno po otevření"
             elif flow.state.is_before_entry:
-                popis_prepoctu = f", přepočet {flow.refresh_after_open_sec:g} s po otevření"
+                popis_prepoctu = (
+                    f", do trhu {sekund:g} s po otevření po přepočtu"
+                    if flow.hold_entry
+                    else f", přepočet {sekund:g} s po otevření"
+                )
         # Průběžný přepočet běží jen před nákupem
         if flow.refresh_interval_sec and flow.state.is_before_entry:
             popis_prepoctu += f", přepočet každých {flow.refresh_interval_sec:g} s"
@@ -1513,19 +1506,17 @@ class ImportDialog:
     # Naplánované zadání po otevření trhu
     # ------------------------------------------------------------------
 
-    def _prodleva_planu(self) -> float:
+    def _prodleva(self) -> float:
         """
-        Prodleva od otevření trhu, po které se naplánované zadání provede.
-
-        Sdílí se s polem u přepočtu po otevření, ale čte se nezávisle na jeho
-        přepínači - plán je samostatná funkce a nesmí ho vypnout odškrtnutý
-        přepočet. Prázdné či záporné pole spadne na hodnotu z konfigurace,
-        ať se okamžik zadání neřídí náhodným číslem.
+        Prodleva od otevření trhu z pole Prodleva [s]: okamžik, kdy se
+        naplánované zadání provede, a u obchodů zadaných ručně před
+        otevřením okamžik jejich přepočtu a zadání do trhu (viz
+        Flow.hold_entry). Prázdné či záporné pole spadne na hodnotu
+        z konfigurace, ať se okamžik zadání neřídí náhodným číslem.
         """
-        hodnota = self._cislo(self.refresh_sec_input.value)
-        if hodnota is None or hodnota < 0:
-            return float(self.cfg.import_.refresh_after_open_sec)
-        return float(hodnota)
+        return sekundy_z_pole(
+            self.refresh_sec_input.value, 0, self.cfg.import_.refresh_after_open_sec
+        )
 
     def _plan_zbyva(self) -> float | None:
         """
@@ -1700,7 +1691,7 @@ class ImportDialog:
         if not self._k_zadani():
             return "Není vybrána žádná pozice - plán by do trhu nezadal nic."
 
-        prodleva = self._prodleva_planu()
+        prodleva = self._prodleva()
         uplynulo = self.engine.market_open_elapsed()
         if uplynulo is not None and uplynulo >= prodleva:
             return (
@@ -1876,7 +1867,7 @@ class ImportDialog:
         zadá až při dalším otevření, tedy podle souboru jiného dne.
         """
         otevreni = self.engine.trading_day_time(ted, self.cfg.trading.exchange_open_time)
-        return ted >= otevreni + timedelta(seconds=self._prodleva_planu())
+        return ted >= otevreni + timedelta(seconds=self._prodleva())
 
     def popis_hlavicky(self) -> str | None:
         """
@@ -2073,9 +2064,11 @@ class ImportDialog:
         max_spread = self._max_spread()
         sl_spread = self._sl_spread()
         pomer = self._pomer()
-        # Naplánované zadání dávku přepočítalo až po otevření a prodlevě;
-        # druhý přepočet v enginu by přepsal čísla dialogu i výběr runneru
-        prepocet_sec = None if self.plan_bezi else self._refresh_after_open_sec()
+        # Zadání před otevřením (a před uplynutím prodlevy po něm) jde do
+        # trhu až po přepočtu v enginu. Naplánované zadání dávku přepočítalo
+        # samo až po otevření a prodlevě; druhý přepočet by přepsal čísla
+        # dialogu i výběr runneru
+        prepocet_sec = None if self.plan_bezi else self._prodleva()
         # Průběžný přepočet platí i pro naplánované zadání - běží až od
         # dalšího odstupu po založení, čísla dialogu tedy nepřepisuje hned
         interval_sec = self._refresh_interval_sec()
@@ -2318,9 +2311,9 @@ class PohledImportu:
                     "a Zadat vybrané pozice do trhu, včetně kontroly, zda "
                     "podklad od nastaveného času nepřekročil vstup (takový "
                     "řádek se označí Vstup propásnut a odškrtne). Použitelné i pro pozice, "
-                    "které v trhu ještě vůbec nejsou. Proběhne jediný přepočet: "
-                    "zadané obchody už nedostanou Po otevření trhu přepočítat, "
-                    "takže v přehledu mají stejná čísla i runner jako v dialogu. "
+                    "které v trhu ještě vůbec nejsou. Proběhne jediný přepočet, "
+                    "takže zadané obchody mají v přehledu stejná čísla i runner "
+                    "jako v dialogu. "
                     "Plán běží v aplikaci, takže zavření dialogu ani prohlížeče "
                     "ho nezastaví - znovu otevřený dialog ukáže, že je zapnutý. "
                     "Režim ukončí opětovný stisk, kterékoliv z obou tlačítek "
@@ -2400,32 +2393,16 @@ class PohledImportu:
                         )
                     )
 
-            # Přepočet po otevření burzy. Obchody zadané před otevřením vychází
+            # Prodleva po otevření burzy. Obchody zadané před otevřením vychází
             # z odhadu prémie ze závěrečné ceny, který po gapu neplatí; engine
-            # je po zadané prodlevě od otevření přepočítá podle živých kotací
-            # a čekající příkaz upraví na místě. Volba se zapisuje do každého
-            # zakládaného obchodu, takže platí i po zavření dialogu
+            # je do trhu pošle až po prodlevě od otevření, přepočítané podle
+            # živých kotací. Táž prodleva určuje okamžik naplánovaného zadání.
+            # Zapisuje se do každého zakládaného obchodu, takže platí i po
+            # zavření dialogu
             with ui.row().classes("blok-obnova"):
-                prepinac, pole = widgets.blok_prepoctu(
-                    "Po otevření trhu přepočítat",
-                    "Prodleva [s]",
-                    stav.refresh_checkbox.value,
-                    stav.refresh_sec_input.value,
-                    0,
-                    "Zaškrtnuto: obchody z této dávky, které po otevření burzy "
-                    "ještě čekají na vstup, se po uplynutí prodlevy vpravo jednou "
-                    "přepočítají podle živých kotací - PT v procentech prémie, SL "
-                    "i množství vyjdou ze skutečné ceny opce místo odhadu ze "
-                    "závěrečné ceny. Čekající příkaz v trhu se upraví na místě, "
-                    "neruší se. Obchod, který už nakoupil, se nemění. Spread nad "
-                    "limitem přepočet nezdrží - počítá se s Max. spread. Zadat po otevření trhu "
-                    "volbu nepoužije - dávku přepočítá samo až po otevření, "
-                    "takže druhý přepočet není potřeba.",
-                    widgets.NAPOVEDA_PRODLEVY,
-                    "pole pole-obnova-sec",
+                stav.refresh_sec_input.pripoj(
+                    widgets.blok_prodlevy(stav.refresh_sec_input.value, "pole pole-obnova-sec")
                 )
-                stav.refresh_checkbox.pripoj(prepinac)
-                stav.refresh_sec_input.pripoj(pole)
 
             # Průběžný přepočet za otevřené burzy - volba se zapisuje do obchodu
             with ui.row().classes("blok-obnova"):

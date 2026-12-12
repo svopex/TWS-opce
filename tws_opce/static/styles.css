@@ -728,9 +728,9 @@ body.body--dark .log-radek {
   margin-top: 2px;
 }
 
-/* Blok přepočtu po otevření trhu je poslední skupinou přepínačů - linku
+/* Blok prodlevy po otevření trhu je poslední skupinou přepínačů - linku
    nad sebou i svislý rytmus dědí po ostatních blocích. Na rozdíl od nich
-   stojí ve dvou sloupcích: volba vlevo, pole s prodlevou vpravo. Odsazení
+   stojí ve dvou sloupcích: popisek či volba vlevo, pole vpravo. Odsazení
    nemá žádné - výšku bloku určuje pole a jeho okraje samy drží volbu
    uprostřed; mezeru k náhledu pod ním dává karta */
 .prepinace .blok-prepoctu {
@@ -740,8 +740,9 @@ body.body--dark .log-radek {
   padding: 0;
 }
 
-/* Zaškrtávátko nemá kolem sebe obal jako přepínače, takže se s nimi srovná
-   bez záporného okraje - ten by je posunul o 8 px vlevo od jejich koleček */
+/* Zaškrtávátko ani popisek prodlevy nemají kolem sebe obal jako přepínače,
+   takže se s nimi srovnají bez záporného okraje - ten by je posunul o 8 px
+   vlevo od jejich koleček */
 .prepinace .blok-prepoctu .prepinac {
   margin-left: 0;
 }
@@ -933,7 +934,12 @@ body.body--dark .popisek-volby-runner {
   width: 100px;
 }
 
-/* Pole s prodlevou přepočtu po otevření - stejně úzké jako pole runneru */
+/* Popisek pole s prodlevou po otevření se nezalamuje */
+.popisek-prodlevy {
+  white-space: nowrap;
+}
+
+/* Pole s prodlevou po otevření - stejně úzké jako pole runneru */
 .dialog-import .pole-obnova-sec {
   margin-left: 10px;
   width: 110px;

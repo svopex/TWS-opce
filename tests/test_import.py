@@ -490,6 +490,14 @@ class TestZamekRadku(unittest.TestCase):
         flow.refresh_after_open_sec = 60
         self.assertIn("přepočet 60 s po otevření", self.dialog._stav_zadaneho(radek)[0])
 
+        # Zadržený obchod jde do trhu až po přepočtu - stav to říká
+        flow.hold_entry = True
+        flow.state = FlowState.WAITING_OPEN
+        self.assertIn(
+            "do trhu 60 s po otevření po přepočtu", self.dialog._stav_zadaneho(radek)[0]
+        )
+        flow.state = FlowState.ARMED
+
         flow.refresh_after_open_done = True
         self.assertIn("přepočteno po otevření", self.dialog._stav_zadaneho(radek)[0])
 
@@ -502,6 +510,7 @@ class TestZamekRadku(unittest.TestCase):
         # Tyhle stavy engine při novém zadání sám zruší a nahradí
         for stav in (
             FlowState.NEW,
+            FlowState.WAITING_OPEN,
             FlowState.ARMED,
             FlowState.SPREAD_BLOCKED,
             FlowState.NO_QUOTES,
@@ -744,39 +753,31 @@ class TestZadaniDoTrhu(unittest.IsolatedAsyncioTestCase):
         await self.zadej(self.radek())
         self.assertIsNone(self.zadani[1].entry_cross_since)
 
-    async def test_prepocet_po_otevreni_jde_do_zadani_z_konfigurace(self):
-        # Bez vykreslených prvků platí konfigurace: zapnuto, 60 s
+    async def test_prodleva_po_otevreni_jde_do_zadani_z_konfigurace(self):
+        # Bez vykreslených prvků platí konfigurace: 60 s
         await self.zadej(self.radek())
         self.assertEqual(self.zadani[0].refresh_after_open_sec, 60.0)
 
-    async def test_prepocet_po_otevreni_podle_prepinace_a_pole(self):
-        self.dialog.refresh_checkbox = Zaskrtavatko(True)
+    async def test_prodleva_po_otevreni_podle_pole(self):
         self.dialog.refresh_sec_input = Pole(90)
         await self.zadej(self.radek())
         self.assertEqual(self.zadani[0].refresh_after_open_sec, 90.0)
 
-        # Vypnutý přepínač znamená nepřepočítávat - bez ohledu na pole
-        self.dialog.refresh_checkbox.set_value(False)
-        await self.zadej(self.radek())
-        self.assertIsNone(self.zadani[1].refresh_after_open_sec)
-
     async def test_naplanovane_zadani_prepocet_po_otevreni_nepreda(self):
         # Plán dávku přepočítal až po otevření a prodlevě, těsně před zadáním.
-        # Druhý přepočet v enginu by proběhl hned a změnil množství i runner
-        # oproti dialogu, proto ho obchody nedostanou ani se zaškrtnutou volbou
-        self.dialog.refresh_checkbox = Zaskrtavatko(True)
+        # Druhý přepočet v enginu by změnil množství i runner oproti dialogu,
+        # proto ho obchody nedostanou
         self.dialog.refresh_sec_input = Pole(15)
         self.dialog.plan_bezi = True
         await self.zadej(self.radek())
         self.assertIsNone(self.zadani[0].refresh_after_open_sec)
 
-        # Ruční zadání téže dávky volbu dál respektuje
+        # Ruční zadání téže dávky prodlevu dál nese
         self.dialog.plan_bezi = False
         await self.zadej(self.radek())
         self.assertEqual(self.zadani[1].refresh_after_open_sec, 15.0)
 
     async def test_prazdne_pole_prodlevy_bere_konfiguraci(self):
-        self.dialog.refresh_checkbox = Zaskrtavatko(True)
         self.dialog.refresh_sec_input = Pole(None)
         await self.zadej(self.radek())
         self.assertEqual(self.zadani[0].refresh_after_open_sec, 60.0)
@@ -1935,9 +1936,8 @@ class TestKonfiguraceImportu(unittest.TestCase):
         self.cfg.import_.sl_spread_compensated = None
         validate_config(self.cfg)
 
-    def test_vychozi_prepocet_po_otevreni(self):
-        # Výchozí stav: zapnuto s minutovou prodlevou
-        self.assertTrue(self.cfg.import_.refresh_after_open)
+    def test_vychozi_prodleva_po_otevreni(self):
+        # Výchozí stav: minutová prodleva
         self.assertEqual(self.cfg.import_.refresh_after_open_sec, 60.0)
 
     def test_zaporna_prodleva_prepoctu_neprojde(self):

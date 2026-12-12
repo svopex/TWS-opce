@@ -380,7 +380,7 @@ trading:
 
   # Čas otevření burzy ve formátu HH:MM (v časové zóně burzy). Řídí odpočet
   # v hlavičce, rozlišení obchodních hodin pro kontrolu propásnutého vstupu
-  # a okamžik přepočtu čekajících obchodů po otevření (import.refresh_after_open).
+  # a okamžik přepočtu a zadání obchodů po otevření (import.refresh_after_open_sec).
   exchange_open_time: "09:30"
 
   # Čas zavření burzy ve formátu HH:MM (v časové zóně burzy).
@@ -429,17 +429,18 @@ import:
   rrr: 0.5
   sl_spread_compensated: true
 
-  # Přepočet po otevření burzy. Obchody zadané před otevřením mají PT (v %
+  # Prodleva po otevření burzy v sekundách (pole Prodleva [s] ve formuláři
+  # Zadání obchodu i v dialogu). Obchody zadané před otevřením mají PT (v %
   # prémie), SL i množství spočítané z odhadu prémie ze závěrečné ceny, který
-  # po gapu neplatí. Se zapnutou volbou engine každý čekající obchod z dávky
-  # jednou přepočítá podle živých kotací a čekající příkaz upraví na místě
-  # (neruší ho). Obchod, který už nakoupil, se nemění. Volba jen předvyplní
-  # přepínač v dialogu. Tlačítko Zadat po otevření trhu ji nepoužije - dávku
-  # přepočítá samo až po otevření a prodlevě, druhý přepočet není potřeba.
-  refresh_after_open: true
-  # Kolik sekund po otevření burzy se přepočet provede. V prvních okamžicích
-  # jsou kotace opcí nejširší. Spread nad limitem přepočet nezdrží - kompenzace
-  # SL se počítá s limitem spreadu (max_spread_pct), stejně jako v dialogu.
+  # po gapu neplatí. Do trhu se proto nepošlou hned: tolik sekund po otevření
+  # je engine přepočítá podle živých kotací a teprve pak zadá nákupní příkaz,
+  # takže v prvních sekundách vstup nastat nemůže. Platí pro všechny způsoby
+  # zadání - formulář, Zadat vybrané pozice do trhu, Zadat po otevření trhu
+  # i Načíst podle konfigurace; u obou posledních určuje i okamžik zadání
+  # dávky. Zadání za otevřeného trhu po uplynutí prodlevy jde do trhu hned.
+  # V prvních okamžicích po otevření jsou kotace opcí nejširší. Spread nad
+  # limitem přepočet nezdrží - kompenzace SL se počítá s limitem spreadu
+  # (max_spread_pct), stejně jako v dialogu. 0 = hned s otevřením.
   refresh_after_open_sec: 15
 
   # Průběžný přepočet čekajících obchodů za otevřené burzy. Každých
